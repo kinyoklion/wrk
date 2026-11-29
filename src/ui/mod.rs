@@ -204,6 +204,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 let cursor = m.render(area, frame.buffer_mut(), &theme);
                 frame.set_cursor_position(cursor);
             }
+            ModalState::SendFiles(m) => {
+                let cursor = m.render(area, frame.buffer_mut(), &theme);
+                frame.set_cursor_position(cursor);
+            }
             ModalState::ConfirmDelete(m) => {
                 m.render(area, frame.buffer_mut(), &theme);
             }
@@ -964,8 +968,11 @@ pub enum ModalState {
     /// Choosing a widget to summon (the URL picker's list, retitled).
     WidgetPicker(modal::UrlPickerModal),
     PluginForm(form::PluginFormModal),
-    /// A pane's process asking the user (`wrk confirm`).
+    /// A yes/no question: a pane's process asking the user (`wrk confirm`), or
+    /// wrk asking about files to receive or send.
     Prompt(prompt::PromptModal),
+    /// Picking local files to send into a plugin pane's session.
+    SendFiles(modal::SendFilesModal),
 }
 
 #[cfg(test)]

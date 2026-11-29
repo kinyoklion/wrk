@@ -75,6 +75,33 @@ pub enum Request {
         #[serde(default)]
         values: BTreeMap<String, String>,
     },
+    /// The command that copies one file of an [`Offer`] to its stdout
+    /// ([`TransferResponse`]), for a file the person accepted. `session_id`
+    /// is the session of the tab the offer named. Only sent with `fetch`.
+    Fetch {
+        project: ProjectPayload,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        /// The offer's [`Offer::offer`].
+        offer: String,
+        /// The file's [`OfferedFile::name`].
+        file: String,
+    },
+    /// The command that stores a local file in session `session_id`
+    /// ([`TransferResponse`]). wrk writes the file's `size` bytes to the
+    /// command's stdin and closes it; the command's last line of output is
+    /// where the file now is in the session, which wrk types into the pane.
+    /// Only sent with `put`.
+    Put {
+        project: ProjectPayload,
+        /// The session of the pane the file is for: an agent tab's, or for
+        /// the shell pane the session its shell was attached for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        /// The file's name (no directory).
+        name: String,
+        size: u64,
+    },
 }
 
 /// The project a request is about: its name, its local directory, and the
@@ -119,11 +146,12 @@ pub struct AttachRequest {
     #[serde(default)]
     pub name: String,
     /// wrk's IPC socket (`WRK_SOCK`), sent only when the plugin advertised the
-    /// `status` capability. To report the tab's state, connect here and send
+    /// `status` or `fetch` capability. To report the tab's state, connect here and send
     /// the same line `wrk hook` sends —
     /// `{"cmd":"status","tab":"<wrk_tab>","kind":"busy"|"stopped"|"waiting"}` —
     /// and wrk shows it in the sidebar exactly like a local hook. Omit a
-    /// `session_id` from those lines unless the session really changed.
+    /// `session_id` from those lines unless the session really changed. An
+    /// [`Offer`] line offers the tab's files to the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrk_sock: Option<String>,
     /// The tab id (`WRK_TAB`) to tag pushed status with. `None` for the shell.
@@ -162,6 +190,14 @@ pub struct Capabilities {
     /// it, closing a listed tab only detaches its pane and the tab stays.
     /// Enough on its own: it does not need `close` as well.
     pub close_listed: bool,
+    /// Sessions can send files to wrk: the plugin pushes an [`Offer`] line
+    /// over `wrk_sock`, wrk asks the person, and `fetch`es each accepted
+    /// file. Like `status`, it makes agent `attach`es carry `wrk_sock` and
+    /// `wrk_tab`.
+    pub fetch: bool,
+    /// `put` is supported: wrk can send local files into a session (a file
+    /// dropped or pasted into one of its panes, or picked with a key).
+    pub put: bool,
 }
 
 /// Reply to [`Request::Hello`].
@@ -383,6 +419,74 @@ pub struct AttachResponse {
     pub session_id: Option<String>,
 }
 
+/// Reply to [`Request::Fetch`] and [`Request::Put`]: the process that moves
+/// one file's bytes. It runs locally with no terminal, its stdin (for a
+/// `put`) or stdout (for a `fetch`) carrying the file, and exits 0 once the
+/// whole file is through. Its stderr's last line is shown if it fails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferResponse {
+    /// Argv of the process. Empty ⇒ the plugin can't move this file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Extra environment for it, over wrk's own.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl TransferResponse {
+    /// The plugin returned nothing to run.
+    pub fn is_declined(&self) -> bool {
+        self.command
+            .first()
+            .is_none_or(|program| program.is_empty())
+    }
+}
+
+/// One file of an [`Offer`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OfferedFile {
+    /// Where it goes, relative to the folder wrk receives into: plain path
+    /// components only (`report.md`, `img/chart.png`), so files offered
+    /// together keep their layout and a document's relative links still
+    /// work. wrk refuses an offer with any other name.
+    pub name: String,
+    /// Its size in bytes, shown to the person. A fetch that delivers a
+    /// different number of bytes fails.
+    pub size: u64,
+    /// Open it in a markdown tab once it arrives, as `wrk view` would.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+/// Files a session offers to send to wrk. A plugin with the `fetch`
+/// capability pushes one as a line on `wrk_sock` (see [`Offer::line`]), like a
+/// status line; wrk sends no reply. wrk shows the files and their sizes, and
+/// if the person accepts, sends a `fetch` for each one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Offer {
+    /// The tab (`wrk_tab`) whose session offers them.
+    pub tab: String,
+    /// The plugin's id for this offer, sent back on each `fetch`.
+    pub offer: String,
+    pub files: Vec<OfferedFile>,
+}
+
+impl Offer {
+    /// The line to write to `wrk_sock`: `{"cmd":"offer","tab":…}`.
+    pub fn line(&self) -> String {
+        let mut line = serde_json::json!({ "cmd": "offer" });
+        if let (Some(line), Ok(serde_json::Value::Object(fields))) =
+            (line.as_object_mut(), serde_json::to_value(self))
+        {
+            line.extend(fields);
+        }
+        line.to_string()
+    }
+}
+
 impl AttachResponse {
     /// The plugin returned nothing to spawn.
     pub fn is_declined(&self) -> bool {
@@ -595,6 +699,62 @@ mod tests {
     fn hello_defaults_when_capabilities_are_omitted() {
         let hello: HelloResponse = parse_reply(r#"{"ok":true,"name":"x"}"#).unwrap();
         assert_eq!(hello.capabilities, Capabilities::default());
+    }
+
+    #[test]
+    fn transfers_round_trip_and_offers_are_status_like_lines() {
+        let fetch = Request::Fetch {
+            project: project(),
+            session_id: Some("s1".into()),
+            offer: "o-7".into(),
+            file: "img/a.png".into(),
+        };
+        let json = serde_json::to_string(&fetch).unwrap();
+        assert!(json.starts_with(r#"{"method":"fetch","#), "{json}");
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), fetch);
+        let put: Request = serde_json::from_str(
+            r#"{"method":"put","project":{"name":"p","path":"/p"},"name":"a.png","size":3}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            put,
+            Request::Put {
+                project: ProjectPayload {
+                    name: "p".into(),
+                    path: "/p".into(),
+                    config: BTreeMap::new()
+                },
+                session_id: None,
+                name: "a.png".into(),
+                size: 3,
+            }
+        );
+        let resp: TransferResponse = parse_reply(r#"{"ok":true,"command":["cat","x"]}"#).unwrap();
+        assert!(!resp.is_declined());
+        assert!(TransferResponse::default().is_declined());
+
+        let offer = Offer {
+            tab: "tab3".into(),
+            offer: "o-7".into(),
+            files: vec![
+                OfferedFile {
+                    name: "report.md".into(),
+                    size: 12,
+                    open: true,
+                },
+                OfferedFile {
+                    name: "img/a.png".into(),
+                    size: 3,
+                    open: false,
+                },
+            ],
+        };
+        let line: serde_json::Value = serde_json::from_str(&offer.line()).unwrap();
+        assert_eq!(line["cmd"], "offer");
+        assert_eq!(line["tab"], "tab3");
+        assert_eq!(line["files"][0]["open"], true);
+        assert!(line["files"][1].get("open").is_none(), "false is left out");
+        assert_eq!(serde_json::from_value::<Offer>(line).unwrap(), offer);
     }
 
     #[test]

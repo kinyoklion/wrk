@@ -70,6 +70,19 @@ pub struct Settings {
     /// sessions, send text, post notifications). See `src/widget.rs`.
     #[serde(default)]
     pub widget: BTreeMap<String, WidgetConfig>,
+    /// Moving files to and from plugin sessions (`[transfer]`).
+    #[serde(default)]
+    pub transfer: TransferConfig,
+}
+
+/// `[transfer]`: where files sent from plugin sessions are saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferConfig {
+    /// The folder received files go in, one folder per project inside it
+    /// (`~` is expanded). Default `~/Downloads/wrk`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -89,6 +102,7 @@ impl Default for Settings {
             harness: HarnessTable::default(),
             plugin: BTreeMap::new(),
             widget: BTreeMap::new(),
+            transfer: TransferConfig::default(),
         }
     }
 }
@@ -229,6 +243,15 @@ impl PluginConfig {
 }
 
 impl Settings {
+    /// The folder files sent from plugin sessions are saved in
+    /// (`[transfer] dir`, default `~/Downloads/wrk`).
+    pub fn receive_dir(&self) -> std::path::PathBuf {
+        match self.transfer.dir.as_deref().map(str::trim) {
+            Some(dir) if !dir.is_empty() => crate::expand_tilde(dir),
+            _ => crate::remote::home_dir().join("Downloads").join("wrk"),
+        }
+    }
+
     /// The Claude binary + wrapper args without any session flag. Strips a
     /// trailing `--continue` if present (older default; no longer used by
     /// wrk) so the caller can append `--resume <id>` as needed.
@@ -642,6 +665,7 @@ pub struct GlobalKeysConfig {
     pub widgets: Option<String>,
     pub open_notification: Option<String>,
     pub clear_notification: Option<String>,
+    pub send_files: Option<String>,
 }
 
 impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
@@ -668,6 +692,7 @@ impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
             GlobalAction::Widgets => &self.widgets,
             GlobalAction::OpenNotification => &self.open_notification,
             GlobalAction::ClearNotification => &self.clear_notification,
+            GlobalAction::SendFiles => &self.send_files,
         };
         s.as_deref()
     }

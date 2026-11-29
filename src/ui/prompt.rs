@@ -1,6 +1,7 @@
-//! The prompt a pane's process asks through `wrk confirm` (an IPC
-//! [`ConfirmRequest`]): a question, a few lines of detail, and a yes/no answer
-//! written back on the requester's connection.
+//! A yes/no question over everything: one a pane's process asks through
+//! `wrk confirm` (an IPC [`ConfirmRequest`]), whose answer is written back on
+//! the requester's connection, or one wrk asks itself (files a session offers
+//! to send, files dropped into a remote pane), whose answer the app acts on.
 //!
 //! A prompt can appear while the user is typing into a pane, so keys pressed
 //! in its first moments are ignored rather than taken as the answer.
@@ -15,6 +16,7 @@ use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
 
 use crate::ipc::{ConfirmRequest, Reply};
 use crate::settings::Theme;
+use crate::transfer::Pending;
 use crate::ui::bordered;
 
 /// How long a new prompt ignores keys, so a keystroke meant for the pane
@@ -29,12 +31,41 @@ pub struct PromptModal {
     pub lines: Vec<String>,
     pub accept: String,
     pub decline: String,
-    pub reply: Reply,
+    pub asker: Asker,
     /// When it was shown (`None` while queued behind another).
     pub shown_at: Option<Instant>,
 }
 
+/// Who is waiting on a prompt's answer.
+#[derive(Debug)]
+pub enum Asker {
+    /// A pane's `wrk confirm`, answered on its connection.
+    Pane(Reply),
+    /// wrk itself: [`PromptModal::answer`] hands this back for the app to act on.
+    Wrk(Option<Box<Pending>>),
+}
+
 impl PromptModal {
+    /// A question wrk asks itself; answering it returns `pending`.
+    pub fn wrk(
+        source: String,
+        title: String,
+        lines: Vec<String>,
+        accept: &str,
+        decline: &str,
+        pending: Pending,
+    ) -> Self {
+        PromptModal {
+            source: Some(source),
+            title,
+            lines,
+            accept: accept.into(),
+            decline: decline.into(),
+            asker: Asker::Wrk(Some(Box::new(pending))),
+            shown_at: None,
+        }
+    }
+
     pub fn new(req: ConfirmRequest, source: Option<String>, reply: Reply) -> Self {
         let label = |s: Option<String>, default: &str| {
             s.map(|s| s.trim().to_string())
@@ -47,7 +78,7 @@ impl PromptModal {
             lines: req.lines,
             accept: label(req.accept, "yes"),
             decline: label(req.decline, "no"),
-            reply,
+            asker: Asker::Pane(reply),
             shown_at: None,
         }
     }
@@ -63,9 +94,25 @@ impl PromptModal {
             .is_some_and(|at| now.saturating_duration_since(at) >= ARM_AFTER)
     }
 
-    /// Answer, closing the requester's connection.
-    pub fn answer(&mut self, accepted: bool) {
-        self.reply.answer(accepted);
+    /// Answer: a pane's question on its connection (closing it), or wrk's own
+    /// by handing back what it was about, for the app to act on.
+    pub fn answer(&mut self, accepted: bool) -> Option<Pending> {
+        match &mut self.asker {
+            Asker::Pane(reply) => {
+                reply.answer(accepted);
+                None
+            }
+            Asker::Wrk(pending) => pending.take().map(|p| *p),
+        }
+    }
+
+    /// Has the pane that asked hung up, so the question is moot? (wrk's own
+    /// questions never are.)
+    pub fn withdrawn(&self) -> bool {
+        match &self.asker {
+            Asker::Pane(reply) => reply.withdrawn(),
+            Asker::Wrk(_) => false,
+        }
     }
 
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {

@@ -11,6 +11,7 @@ mod session;
 mod settings;
 mod status;
 mod store;
+mod transfer;
 mod ui;
 mod widget;
 
@@ -791,6 +792,9 @@ pub struct ProjectSession {
     /// The session the shell was last asked for. A plugin-listed project's
     /// shell follows the shown tab, so a different shown session re-asks.
     pub shell_for: Option<String>,
+    /// The shell is the plugin's (it runs where the sessions do), not a local
+    /// one: files dropped on it are sent there.
+    pub shell_remote: bool,
 }
 
 impl ProjectSession {
@@ -1898,6 +1902,10 @@ impl App {
                 result,
                 ticket: Some(ticket),
             } => self.finish_api_create(&plugin, ticket, result),
+            plugin::PluginEvent::Received { project, files, .. } => {
+                self.finish_receive(&project, files);
+            }
+            plugin::PluginEvent::Sent { send, results, .. } => self.finish_send(send, results),
         }
     }
 
@@ -1982,6 +1990,7 @@ impl App {
         };
         let shell_inner = compute_layout(body, self).shell_inner();
         let mut env = self.base_pty_env(project_name);
+        let remote = matches!(result, Ok(Some(_)));
         let (command, cwd) = match result {
             Ok(Some(resp)) => {
                 env.extend(resp.env);
@@ -2002,6 +2011,7 @@ impl App {
         };
         session.shell_pending = false;
         session.shell_for = session_id;
+        session.shell_remote = remote;
         session.shell =
             match PtyPane::spawn(&command, &cwd, shell_inner.height, shell_inner.width, &env) {
                 Ok(pane) => Some(pane),
@@ -2146,6 +2156,7 @@ impl App {
         match req {
             ipc::Request::Open(open) => self.handle_open_request(open),
             ipc::Request::Status(update) => self.handle_status_update(update),
+            ipc::Request::Offer(offer) => self.handle_offer(offer),
             ipc::Request::Review(review) => self.handle_review_request(review),
             ipc::Request::Confirm(confirm) => {
                 let source = confirm
@@ -2211,13 +2222,13 @@ impl App {
     /// other modal is open.
     fn tick_prompts(&mut self) {
         if let Some(ModalState::Prompt(m)) = &self.modal
-            && m.reply.withdrawn()
+            && m.withdrawn()
         {
             let who = m.source.clone().unwrap_or_else(|| "a pane".into());
             self.modal = None;
             self.info = Some(format!("{who} withdrew its question"));
         }
-        self.prompts.retain(|m| !m.reply.withdrawn());
+        self.prompts.retain(|m| !m.withdrawn());
         if self.modal.is_none()
             && let Some(mut next) = self.prompts.pop_front()
         {
@@ -3606,6 +3617,7 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         GlobalAction::NextClaudeTab => {
             app.next_tab();
         }
+        GlobalAction::SendFiles => app.open_send_files(),
         GlobalAction::OpenMarkdown => {
             if app.active_project_name.is_none() {
                 push_error(&mut app.error, "open markdown: open a project first".into());
@@ -3720,6 +3732,15 @@ fn handle_paste(app: &mut App, content: String, body: Rect) {
                 }
             }
             ModalState::OpenMarkdown(m) => m.path_input.push_str(&payload),
+            // Dropped files arrive as a paste: one line of paths.
+            ModalState::SendFiles(m) => {
+                let line = payload.trim_end_matches('\r').replace('\r', " ");
+                if !m.path_input.is_empty() && !m.path_input.ends_with(' ') {
+                    m.path_input.push(' ');
+                }
+                m.path_input.push_str(&line);
+                m.error = None;
+            }
             ModalState::ClaudeTabPicker(m) if m.name_focused => m.tab_name.push_str(&payload),
             ModalState::PluginForm(m) => {
                 if let Some(input) = m.input_mut() {
@@ -3794,6 +3815,10 @@ fn paste_bytes(pane: &PtyPane, payload: &str) -> Vec<u8> {
 }
 
 fn forward_paste_to_focused_pty(app: &mut App, payload: &str) {
+    // Files dropped on a remote pane: ask to send them there instead.
+    if app.offer_drop(payload) {
+        return;
+    }
     let focus = app.focus;
     let Some(session) = app.active_session_mut() else {
         return;
@@ -3938,6 +3963,10 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     let mut open_md_input: Option<String> = None;
     // Deferred like `open_md_input`: (plugin, the form's project, values).
     let mut submitted: Option<FormSubmission> = None;
+    // Deferred like `open_md_input`: what one of wrk's own prompts was about,
+    // and the answer; and the send-files dialog's Enter.
+    let mut settled: Option<(transfer::Pending, bool)> = None;
+    let mut send_files = false;
     match app.modal.as_mut().unwrap() {
         ModalState::Add(m) => match key.code {
             KeyCode::Esc => {
@@ -4086,17 +4115,30 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             if m.armed(Instant::now()) {
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        m.answer(true);
+                        settled = m.answer(true).map(|p| (p, true));
                         consumed_modal = Some(());
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                        m.answer(false);
+                        settled = m.answer(false).map(|p| (p, false));
                         consumed_modal = Some(());
                     }
                     _ => {}
                 }
             }
         }
+        ModalState::SendFiles(m) => match key.code {
+            KeyCode::Esc => consumed_modal = Some(()),
+            KeyCode::Enter => send_files = true,
+            KeyCode::Backspace => {
+                m.path_input.pop();
+                m.error = None;
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                m.path_input.push(c);
+                m.error = None;
+            }
+            _ => {}
+        },
         ModalState::PluginForm(m) => match key.code {
             // Closing while a create runs leaves it running; its result still
             // refreshes the listing and opens what it made.
@@ -4189,6 +4231,12 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }
             _ => {}
         }
+    }
+    if let Some((pending, accepted)) = settled {
+        app.settle_prompt(pending, accepted);
+    }
+    if send_files {
+        app.submit_send_files();
     }
     if let Some(sent) = submitted {
         let project = sent

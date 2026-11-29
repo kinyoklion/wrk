@@ -45,6 +45,9 @@ pub enum Request {
     Confirm(ConfirmRequest),
     /// Show a message in the status bar (`wrk notify`).
     Notify(NotifyRequest),
+    /// Files a plugin's session offers to send (pushed by the plugin; see
+    /// `wrk_plugin::proto::Offer`): wrk asks the user, then fetches them.
+    Offer(wrk_plugin::proto::Offer),
     /// API: list the running sessions. Replies `{"sessions":[…]}`.
     Sessions,
     /// API: type text into a session.

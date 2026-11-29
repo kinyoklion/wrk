@@ -22,11 +22,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::de::IgnoredAny;
 use wrk_plugin::client;
+pub use wrk_plugin::proto::Capabilities;
 use wrk_plugin::proto::{
-    AttachKind, AttachRequest, Capabilities, HelloResponse, ListResponse, ProjectPayload, Request,
+    AttachKind, AttachRequest, HelloResponse, ListResponse, OfferedFile, ProjectPayload, Request,
+    TransferResponse,
 };
 pub use wrk_plugin::proto::{
     AttachResponse, CreateResponse, FormResponse, PluginSession, ProjectsResponse, RemoveResponse,
@@ -34,6 +36,7 @@ pub use wrk_plugin::proto::{
 
 use crate::settings::PluginConfig;
 use crate::store::Project;
+use crate::transfer::{self, Outgoing};
 
 /// How long a failed launch is remembered: jobs in this window report the same
 /// failure immediately rather than relaunching.
@@ -103,6 +106,15 @@ pub enum Job {
         session_id: Option<String>,
         values: BTreeMap<String, String>,
     },
+    /// Fetch the accepted files of `offer`, each to its local path.
+    Receive {
+        project: ProjectPayload,
+        session_id: Option<String>,
+        offer: String,
+        files: Vec<(OfferedFile, PathBuf)>,
+    },
+    /// Send local files into a session.
+    Put(Outgoing),
 }
 
 /// Which of a plugin's forms a [`PluginEvent::Form`] is.
@@ -166,6 +178,19 @@ pub enum PluginEvent {
         plugin: String,
         result: Result<RemoveResponse>,
     },
+    /// Each file of an offer, with where it was to go and whether it got there.
+    Received {
+        plugin: String,
+        project: String,
+        files: Vec<(OfferedFile, PathBuf, Result<()>)>,
+    },
+    /// Each file of `send`, with its path in the session (maybe empty) or why
+    /// it didn't get there.
+    Sent {
+        plugin: String,
+        send: Outgoing,
+        results: Vec<Result<String>>,
+    },
 }
 
 /// Runs plugin jobs on worker threads and collects their results.
@@ -175,6 +200,9 @@ pub struct PluginHost {
     /// wrk's IPC socket, offered to plugins that push status.
     wrk_sock: Option<String>,
     states: HashMap<String, Arc<Mutex<PluginState>>>,
+    /// Each plugin's capabilities as last learned, readable without waiting on
+    /// a job (a worker holds a plugin's state lock through a launch).
+    caps: Arc<Mutex<HashMap<String, Capabilities>>>,
     events_tx: Sender<PluginEvent>,
     events: Receiver<PluginEvent>,
 }
@@ -187,9 +215,25 @@ impl PluginHost {
             base_dir,
             wrk_sock: None,
             states: HashMap::new(),
+            caps: Arc::new(Mutex::new(HashMap::new())),
             events_tx,
             events,
         }
+    }
+
+    /// Pretend a job learned `plugin`'s capabilities.
+    #[cfg(test)]
+    pub fn learn_caps(&self, plugin: &str, caps: Capabilities) {
+        self.caps.lock().unwrap().insert(plugin.to_string(), caps);
+    }
+
+    /// `plugin`'s capabilities, once a job has learned them (`None` before).
+    pub fn caps(&self, plugin: &str) -> Option<Capabilities> {
+        self.caps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(plugin)
+            .copied()
     }
 
     /// Set wrk's IPC socket (known only once it has been bound).
@@ -228,6 +272,7 @@ impl PluginHost {
             plugin: plugin.to_string(),
             config,
             state,
+            known_caps: self.caps.clone(),
             wrk_sock: self.wrk_sock.clone(),
             log: self.base_dir.join(format!("{plugin}.log")),
         }
@@ -280,6 +325,7 @@ struct Worker {
     plugin: String,
     config: Option<PluginConfig>,
     state: Arc<Mutex<PluginState>>,
+    known_caps: Arc<Mutex<HashMap<String, Capabilities>>>,
     wrk_sock: Option<String>,
     log: PathBuf,
 }
@@ -310,7 +356,11 @@ impl Worker {
                         kind: AttachKind::Agent,
                         fresh,
                         name,
-                        wrk_sock: self.wrk_sock.clone().filter(|_| conn.caps.status),
+                        // Pushed lines (status, file offers) come here.
+                        wrk_sock: self
+                            .wrk_sock
+                            .clone()
+                            .filter(|_| conn.caps.status || conn.caps.fetch),
                         wrk_tab: Some(tab.clone()),
                     });
                     let resp: AttachResponse = client::call(&conn.socket, &request, conn.timeout)?;
@@ -471,6 +521,82 @@ impl Worker {
                 });
                 PluginEvent::Removed { plugin, result }
             }
+            Job::Receive {
+                project,
+                session_id,
+                offer,
+                files,
+            } => {
+                let conn = self.connect(true).and_then(|conn| {
+                    if conn.caps.fetch {
+                        Ok(conn)
+                    } else {
+                        Err(anyhow!("it can't send files"))
+                    }
+                });
+                let files = files
+                    .into_iter()
+                    .map(|(file, dest)| {
+                        let result = conn
+                            .as_ref()
+                            .map_err(|e| anyhow!("{e:#}"))
+                            .and_then(|conn| {
+                                let request = Request::Fetch {
+                                    project: project.clone(),
+                                    session_id: session_id.clone(),
+                                    offer: offer.clone(),
+                                    file: file.name.clone(),
+                                };
+                                let resp: TransferResponse =
+                                    client::call(&conn.socket, &request, conn.timeout)?;
+                                transfer::receive(&resp, &dest, file.size)
+                            });
+                        (file, dest, result)
+                    })
+                    .collect();
+                PluginEvent::Received {
+                    plugin,
+                    project: project.name,
+                    files,
+                }
+            }
+            Job::Put(send) => {
+                let conn = self.connect(true).and_then(|conn| {
+                    if conn.caps.put {
+                        Ok(conn)
+                    } else {
+                        Err(anyhow!("it can't receive files"))
+                    }
+                });
+                let results = send
+                    .files
+                    .iter()
+                    .map(|path| {
+                        let conn = conn.as_ref().map_err(|e| anyhow!("{e:#}"))?;
+                        let size = std::fs::metadata(path)
+                            .with_context(|| format!("reading {}", path.display()))?
+                            .len();
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .ok_or_else(|| anyhow!("{} has no file name", path.display()))?;
+                        let request = Request::Put {
+                            project: send.project.clone(),
+                            session_id: send.session_id.clone(),
+                            name,
+                            size,
+                        };
+                        let resp: TransferResponse =
+                            client::call(&conn.socket, &request, conn.timeout)?;
+                        transfer::send(&resp, path)
+                    })
+                    .collect();
+                PluginEvent::Sent {
+                    plugin,
+                    send,
+                    results,
+                }
+            }
         })
     }
 
@@ -524,6 +650,10 @@ impl Worker {
                     .map(|hello| hello.capabilities)
                     .unwrap_or_default();
                 state.caps = Some(caps);
+                self.known_caps
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(self.plugin.clone(), caps);
                 caps
             }
         };
@@ -542,7 +672,7 @@ fn lock(state: &Mutex<PluginState>) -> MutexGuard<'_, PluginState> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -674,13 +804,34 @@ mod tests {
                     }),
                     _ => Ok(proto::error_reply("not confirmed")),
                 },
+                // An offer's files are their own names; `missing` isn't there.
+                Request::Fetch { offer, file, .. } => match file.as_str() {
+                    "missing" => Ok(proto::error_reply("no such file")),
+                    _ => proto::ok_reply(&TransferResponse {
+                        command: sh(&format!("printf %s '{offer}:{file}'")),
+                        ..Default::default()
+                    }),
+                },
+                // A put stores nothing: it reports the bytes it took.
+                Request::Put {
+                    session_id, name, ..
+                } => proto::ok_reply(&TransferResponse {
+                    command: sh(&format!(
+                        "echo /inbox/{}/{name}:$(wc -c | tr -d ' ')",
+                        session_id.as_deref().unwrap_or("-")
+                    )),
+                    ..Default::default()
+                }),
             };
             let _ = (&stream).write_all(format!("{}\n", reply.unwrap()).as_bytes());
         }
     }
 
     /// An in-process fake plugin on `socket` (no launch needed).
-    fn spawn_fake(socket: &Path, caps: Capabilities) -> std::sync::mpsc::Receiver<AttachRequest> {
+    pub(crate) fn spawn_fake(
+        socket: &Path,
+        caps: Capabilities,
+    ) -> std::sync::mpsc::Receiver<AttachRequest> {
         let listener = UnixListener::bind(socket).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || serve_fake(listener, caps, Some(tx), None));
@@ -714,6 +865,8 @@ mod tests {
             create: true,
             remove: true,
             close_listed: true,
+            fetch: true,
+            put: true,
         };
         serve_fake(UnixListener::bind(socket).unwrap(), all, None, None);
     }
@@ -835,6 +988,128 @@ mod tests {
             assert_eq!(request.wrk_tab.as_deref(), Some("tab0"));
             assert_eq!(request.wrk_sock.is_some(), status, "status cap = {status}");
         }
+    }
+
+    #[test]
+    fn plugins_that_send_files_get_the_socket_to_offer_them_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let seen = spawn_fake(
+            &socket,
+            Capabilities {
+                fetch: true,
+                ..Default::default()
+            },
+        );
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        assert_eq!(host.caps("p"), None, "not learned yet");
+        attached(host.worker("p").run(attach_job())).unwrap();
+        let request = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(request.wrk_sock.is_some());
+        assert!(host.caps("p").is_some_and(|c| c.fetch && !c.put));
+    }
+
+    fn fake_project_payload(name: &str) -> ProjectPayload {
+        ProjectPayload {
+            name: name.into(),
+            ..project()
+        }
+    }
+
+    #[test]
+    fn an_offer_is_fetched_file_by_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let _seen = spawn_fake(
+            &socket,
+            Capabilities {
+                fetch: true,
+                ..Default::default()
+            },
+        );
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        let got = dir.path().join("got");
+        // The fake sends "<offer>:<file>": 7 bytes for o1:a.md.
+        let file = |name: &str, size| OfferedFile {
+            name: name.into(),
+            size,
+            open: false,
+        };
+        let job = Job::Receive {
+            project: fake_project_payload("vm/dev"),
+            session_id: Some("s1".into()),
+            offer: "o1".into(),
+            files: vec![
+                (file("a.md", 7), got.join("a.md")),
+                (file("missing", 1), got.join("missing")),
+                (file("img/b.png", 3), got.join("img/b.png")),
+            ],
+        };
+        let Some(PluginEvent::Received { project, files, .. }) = host.worker("p").run(job) else {
+            panic!("expected a receive result");
+        };
+        assert_eq!(project, "vm/dev");
+        assert!(files[0].2.is_ok(), "{:?}", files[0].2);
+        assert_eq!(
+            std::fs::read_to_string(got.join("a.md")).unwrap(),
+            "o1:a.md"
+        );
+        assert_eq!(files[1].2.as_ref().unwrap_err().to_string(), "no such file");
+        let err = files[2].2.as_ref().unwrap_err().to_string();
+        assert!(err.contains("more than the 3 B"), "{err}");
+        assert!(!got.join("img/b.png").exists());
+    }
+
+    #[test]
+    fn files_are_put_into_the_session_and_say_where_they_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let _seen = spawn_fake(
+            &socket,
+            Capabilities {
+                put: true,
+                ..Default::default()
+            },
+        );
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        let local = dir.path().join("shot.png");
+        std::fs::write(&local, "12345").unwrap();
+        let send = Outgoing {
+            plugin: "p".into(),
+            project: project(),
+            session_id: Some("s1".into()),
+            target: transfer::PaneRef::Shell,
+            files: vec![local, dir.path().join("gone.png")],
+            to: "svc".into(),
+        };
+        let Some(PluginEvent::Sent { results, send, .. }) = host.worker("p").run(Job::Put(send))
+        else {
+            panic!("expected a put result");
+        };
+        assert_eq!(send.target, transfer::PaneRef::Shell);
+        assert_eq!(results[0].as_ref().unwrap(), "/inbox/s1/shot.png:5");
+        assert!(results[1].is_err());
+    }
+
+    #[test]
+    fn a_plugin_without_transfers_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let _seen = spawn_fake(&socket, Capabilities::default());
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        let job = Job::Receive {
+            project: project(),
+            session_id: None,
+            offer: "o1".into(),
+            files: vec![(OfferedFile::default(), dir.path().join("x"))],
+        };
+        let Some(PluginEvent::Received { files, .. }) = host.worker("p").run(job) else {
+            panic!("expected a receive result");
+        };
+        assert_eq!(
+            files[0].2.as_ref().unwrap_err().to_string(),
+            "it can't send files"
+        );
     }
 
     #[test]

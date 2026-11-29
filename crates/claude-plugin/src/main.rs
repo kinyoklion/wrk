@@ -164,7 +164,10 @@ impl Plugin {
             | Request::CreateForm { .. }
             | Request::Create { .. }
             | Request::RemoveForm { .. }
-            | Request::Remove { .. } => Ok(proto::error_reply("not supported by this plugin")),
+            | Request::Remove { .. }
+            // Its sessions are local: their files are already here.
+            | Request::Fetch { .. }
+            | Request::Put { .. } => Ok(proto::error_reply("not supported by this plugin")),
         }
     }
 

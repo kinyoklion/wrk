@@ -117,6 +117,8 @@ capabilities you advertise in `hello`.
 | `create` | offers a creation form in your group (`create_form`, then `create`) | your group offers no way to create |
 | `remove` | lets `d` remove one of your listed projects or sessions, with a form you describe (`remove_form`, then `remove`) | `d` on them says to remove them in your plugin |
 | `close_listed` | closing one of your listed tabs (`Alt+w`) sends `close` and drops the tab: you end the session | closing a listed tab only detaches its pane, and the tab stays |
+| `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does), takes the file offers you push there, and sends `fetch` for each file the user accepts | your sessions can't send files to wrk |
+| `put` | lets the user send local files into one of your panes' sessions (by dropping them on the pane, or `Alt+p`), with a `put` per file | files dropped on your panes are pasted as text |
 
 wrk asks **once per daemon**: it caches the answer until the socket stops
 answering (a restarted daemon is asked again). **A `hello` reply wrk can't parse
@@ -141,7 +143,7 @@ Request fields:
 | `session_id` | The session this tab recorded last time, or absent. |
 | `fresh` | `true` only when the user picked **New session** in the picker. |
 | `name` | The tab's display name, as a hint for naming a new session. |
-| `wrk_sock`, `wrk_tab` | Only with the `status` capability, and only for agent tabs. See Status. |
+| `wrk_sock`, `wrk_tab` | Only with the `status` or `fetch` capability, and only for agent tabs. See Status and Files. |
 
 What `session_id` and `fresh` together ask for:
 
@@ -332,6 +334,49 @@ confirmation here, and say what's wrong). On success wrk shows `message` and
 lists your projects again. What you removed leaves the sidebar once a listing
 no longer has it, and its tabs go with it.
 
+### `fetch` and `put` — moving files (`fetch` and `put` capabilities)
+
+Each names a **local** command that moves one file's bytes, so your own
+transport (ssh, your service's client) carries them and wrk decides where they
+go. The command runs with no terminal; it must exit 0 once the whole file is
+through, and the last line of its stderr is shown if it fails. A transfer that
+moves no bytes for 60 s is killed.
+
+`fetch` gets one file of an offer you pushed (see Files), after the user
+accepted it. Write the file's bytes to stdout:
+
+```json
+{"method":"fetch","project":{"name":"boxes/i-0abc","path":"/home/me","config":{"box":"i-0abc"}},"session_id":"p1/fix","offer":"o-17","file":"img/chart.png"}
+```
+```json
+{"ok":true,"command":["ssh","box-17","boxctl","offered","o-17","img/chart.png"]}
+```
+
+`session_id` is the session of the tab you named in the offer. wrk writes the
+output to `<transfer dir>/<project>/<file>`, replacing a file there only once
+the command succeeded and exactly the offered `size` arrived.
+
+`put` stores a local file in a session. wrk writes the file's `size` bytes to
+the command's stdin and closes it. Print where the file now is, as the session
+sees it, on the last line of stdout:
+
+```json
+{"method":"put","project":{"name":"boxes/i-0abc","path":"/home/me","config":{"box":"i-0abc"}},"session_id":"p1/fix","name":"screenshot.png","size":48213}
+```
+```json
+{"ok":true,"command":["ssh","box-17","boxctl","receive","p1/fix","screenshot.png"]}
+```
+
+wrk types the printed paths into the pane the files were dropped on, quoted
+where needed and followed by a space, as a terminal types dropped files (that
+is how Claude Code recognizes an image to attach). `session_id` is the pane's
+session: the agent tab's, or for the shell pane the session its shell was
+attached for (absent for a project you don't list). Choose a place the agent
+can read, and don't overwrite an earlier file of the same name.
+
+Both replies may carry `env`, merged over wrk's environment. An empty `command`,
+or an error reply, fails that one file with your message.
+
 ## How wrk drives a plugin
 
 | the user… | wrk sends |
@@ -347,6 +392,8 @@ no longer has it, and its tabs go with it.
 | opens one of your listed projects, or shows another of its tabs | an agent `attach` for the tab on screen only, and a shell `attach` with that tab's `session_id` while the shell is visible |
 | presses `+` in your group, or `Alt+n` in your project (with `create`) | `create_form`, then `create` with the values |
 | presses `d` on one of your projects or its tabs (with `remove`) | `remove_form`, then `remove` with the values |
+| accepts files one of your sessions offered (with `fetch`) | a `fetch` per file, one at a time |
+| drops files on one of your panes and answers `y`, or picks them with `Alt+p` (with `put`) | a `put` per file, one at a time |
 
 Before every request except `close`, wrk probes the socket. If nothing is
 listening and `command` is set, it **launches** the daemon:
@@ -457,7 +504,9 @@ fn handle(request: Request) -> Result<String> {
         | Request::CreateForm { .. }
         | Request::Create { .. }
         | Request::RemoveForm { .. }
-        | Request::Remove { .. } => {
+        | Request::Remove { .. }
+        | Request::Fetch { .. }
+        | Request::Put { .. } => {
             Ok(proto::error_reply("not supported"))
         }
     }
@@ -603,6 +652,45 @@ Rules:
 
 How the plugin learns its agents' states is up to you: your service's API, or
 hooks on the box that call back to the plugin.
+
+## Files: letting a session send files to wrk
+
+An agent on a remote box can't hand wrk a file, so with the `fetch` capability
+the plugin does it. When a session has files for the user (for example, the
+agent ran your box's equivalent of `wrk view report.md`), connect to the
+`wrk_sock` of a tab showing that session and write one line, like a status line.
+wrk sends no reply:
+
+```json
+{"cmd":"offer","tab":"tab0","offer":"o-17","files":[{"name":"report.md","size":4121,"open":true},{"name":"img/chart.png","size":48213}]}
+```
+
+| field | meaning |
+|---|---|
+| `tab` | the `wrk_tab` of a tab showing the session |
+| `offer` | your id for this offer, sent back on each `fetch` |
+| `files[].name` | where the file goes, relative to the project's folder: plain path components only (`report.md`, `img/chart.png`). Keep the files' layout relative to each other, so a document's relative links and images still work. |
+| `files[].size` | its size in bytes, shown to the user. A `fetch` that delivers a different number of bytes fails. |
+| `files[].open` | open it in a markdown tab once it arrives, as `wrk view` does. Optional, default `false`. |
+
+`proto::Offer::line()` builds this line in Rust. wrk shows the user the files,
+their sizes, which ones replace an earlier copy, and the folder they go into
+(`~/Downloads/wrk/<project>/` by default, configurable as `[transfer] dir`).
+A declined offer gets no request. On acceptance each file gets a `fetch`.
+
+Rules:
+
+- **Snapshot what you offer.** The user approves the sizes they saw, and a
+  `fetch` can come minutes later. Serve the bytes the offer described (a copy
+  taken when it was made), not whatever the file holds by then.
+- **wrk refuses the whole offer** if a name is absolute, has `..`, has control
+  characters, repeats, or would put one file inside another (`a` and `a/b`).
+  The user sees why in the status bar.
+- **No tab, no offer.** An offer must name a tab that is open in that wrk. If no
+  tab shows the session, hold the offer and send it when one is attached (an
+  `attach` brings a fresh `wrk_tab` and `wrk_sock`).
+- Route offers the way you route status lines (see the Status rules): by what
+  the latest `attach` sent, and drop a route whose socket refuses connections.
 
 ## Pitfalls
 
