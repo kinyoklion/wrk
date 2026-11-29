@@ -62,6 +62,77 @@ impl OpenMarkdownModal {
     }
 }
 
+/// Single-field modal for sending local files into the session behind the
+/// focused plugin pane (the send-files key).
+#[derive(Debug)]
+pub struct SendFilesModal {
+    pub path_input: String,
+    pub error: Option<String>,
+    /// Where they go (its `files` are filled in on submit).
+    pub send: crate::transfer::Outgoing,
+}
+
+impl SendFilesModal {
+    pub fn new(send: crate::transfer::Outgoing) -> Self {
+        Self {
+            path_input: String::new(),
+            error: None,
+            send,
+        }
+    }
+
+    pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) -> Position {
+        let popup = centered_rect(60, 20, area);
+        Clear.render(popup, buf);
+        let block = bordered(theme)
+            .title(format!(" send files to {} ", self.send.to))
+            .border_style(Style::default().fg(theme.border_focused));
+        let inner = block.inner(popup);
+        block.render(popup, buf);
+
+        let layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(0),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+
+        Paragraph::new("files (space-separated; quote paths with spaces):").render(layout[0], buf);
+        let input_row = layout[1];
+        // Keep the end of a long input, where the cursor is, in view.
+        let width = input_row.width.saturating_sub(1) as usize;
+        let len = self.path_input.chars().count();
+        let shown: String = self
+            .path_input
+            .chars()
+            .skip(len.saturating_sub(width))
+            .collect();
+        Paragraph::new(shown.as_str())
+            .style(field_style(true, theme))
+            .render(input_row, buf);
+
+        let footer = if let Some(err) = &self.error {
+            Line::from(vec![Span::styled(
+                err.clone(),
+                Style::default().fg(theme.error),
+            )])
+        } else {
+            Line::from("Enter: send (their paths are typed into the pane)   Esc: cancel")
+        };
+        Paragraph::new(footer)
+            .style(Style::default().fg(theme.hint))
+            .render(layout[3], buf);
+
+        Position {
+            x: input_row.x + (shown.chars().count() as u16).min(input_row.width.saturating_sub(1)),
+            y: input_row.y,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddField {
     Path,

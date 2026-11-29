@@ -48,6 +48,8 @@ pub enum GlobalAction {
     OpenNotification,
     /// Dismiss the newest notification.
     ClearNotification,
+    /// Send local files into the focused plugin pane's session.
+    SendFiles,
 }
 
 impl GlobalAction {
@@ -76,6 +78,7 @@ impl GlobalAction {
             Self::Widgets => "Alt+e",
             Self::OpenNotification => "Alt+o",
             Self::ClearNotification => "Alt+c",
+            Self::SendFiles => "Alt+p",
         }
     }
 
@@ -103,6 +106,7 @@ impl GlobalAction {
         Self::Widgets,
         Self::OpenNotification,
         Self::ClearNotification,
+        Self::SendFiles,
     ];
 }
 
@@ -321,6 +325,7 @@ fn action_name(a: GlobalAction) -> &'static str {
         GlobalAction::Widgets => "widgets",
         GlobalAction::OpenNotification => "open_notification",
         GlobalAction::ClearNotification => "clear_notification",
+        GlobalAction::SendFiles => "send_files",
     }
 }
 

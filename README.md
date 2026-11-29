@@ -78,6 +78,14 @@ project. Linux-only, native rendering (via your terminal), built on
   a notification banner that opens its session when clicked. See
   [docs/widgets.md](docs/widgets.md) and the GitHub pull-request widget in
   [examples/widgets](examples/widgets/github-prs.sh).
+- **Files to and from remote sessions** — an agent in a plugin's session (a VM,
+  a remote box) can send you files: wrk lists them with their sizes, and once
+  you accept saves them under `~/Downloads/wrk/<project>/` and opens the ones
+  it asked to show (`wrk view` on the remote end) in the markdown viewer. Drop
+  local files on a remote tab (or press **`Alt+p`** and type their paths) to
+  send them the other way: wrk copies them into the session and types their
+  paths there into the pane, as a terminal types a dropped file's path. Needs
+  a plugin that supports it; see Session plugins below.
 - **Mouse**: click panes / tabs / projects to focus, double-click a project to
   open it, scroll wheel paginates the alacritty scrollback (10k lines) and
   scrolls the project list when the pointer is over it.
@@ -254,6 +262,7 @@ back in the status bar. Plugins speak the same socket protocol directly: a
 | `F12` | toggle shell-pane passthrough (persisted per project) |
 | `Alt+e` | summon a widget (a picker when you have several), or hide the one on screen |
 | `Alt+o` / `Alt+c` | open / clear the notification on the top row (fall through to the pane when there's none) |
+| `Alt+p` | send local files into the focused remote tab's or shell's session (a plugin's, with `put`) |
 
 **Shell-pane passthrough.** When toggled on, wrk forwards every key (including
 `Alt+…` and `Ctrl+Space`) directly to the shell pane's PTY — useful for nested
@@ -461,6 +470,12 @@ dump_grid                = "Alt+x"   # diagnostic: dump the focused PTY grid
 widgets                  = "Alt+e"   # summon / hide a widget
 open_notification        = "Alt+o"
 clear_notification       = "Alt+c"
+send_files               = "Alt+p"   # send local files to a remote session
+
+# Files sent from plugin sessions are saved in <dir>/<project>/ (a listed
+# project's is <dir>/<plugin>/<id>/). One sent again replaces the earlier copy.
+[transfer]
+dir = "~/Downloads/wrk"
 
 # Widgets: terminal programs summoned into a floating overlay (docs/widgets.md).
 [widget.prs]
@@ -549,7 +564,7 @@ is one line of JSON in, one line out, then the connection closes. Methods:
 
 | method          | request fields                                                                  | reply |
 |-----------------|---------------------------------------------------------------------------------|-------|
-| `hello`         | —                                                                               | `{name, version, capabilities:{list,shell,status,close,projects,create,remove,close_listed}}` |
+| `hello`         | —                                                                               | `{name, version, capabilities:{list,shell,status,close,projects,create,remove,close_listed,fetch,put}}` |
 | `list_sessions` | `project`                                                                       | `{sessions:[{id, name?, state?}]}` (needs `list` cap) |
 | `attach`        | `project, session_id?, kind:"agent"\|"shell", fresh, name, wrk_sock?, wrk_tab?` | `{command:[…], env?:{…}, cwd?, session_id?}` |
 | `close`         | `project, session_id`                                                           | ignored (needs `close`, or `close_listed` for a listed tab; best-effort) |
@@ -558,6 +573,8 @@ is one line of JSON in, one line out, then the connection closes. Methods:
 | `create`        | `project?, values:{field id: value}`                                            | `{project?, session?, message?}` (needs `create` cap) |
 | `remove_form`   | `project, session_id?`                                                          | a form, as `create_form`'s, with `description?` (needs `remove` cap) |
 | `remove`        | `project, session_id?, values:{field id: value}`                                | `{message?}` (needs `remove` cap) |
+| `fetch`         | `project, session_id?, offer, file`                                             | `{command:[…], env?}`: writes the file to stdout (needs `fetch` cap) |
+| `put`           | `project, session_id?, name, size`                                              | `{command:[…], env?}`: reads the file on stdin, prints where it went (needs `put` cap) |
 
 `project` is `{name, path, config}` (config = the project's `plugin_config`).
 Replies carry `"ok": true`; reply `{"ok": false, "error": "…"}` to report a
@@ -589,6 +606,21 @@ to `wrk_sock` and send the same line `wrk hook` sends —
 `session_id` from these unless the session really changed. If your daemon can
 restart while wrk runs, keep each session's `wrk_sock`/`wrk_tab` somewhere that
 survives it. Without either path a tab falls back to the idle-time heuristic.
+
+**Files.** Moving files is the plugin's transport too: `fetch` and `put` name a
+local command that carries one file's bytes (on stdout for `fetch`, on stdin for
+`put`), and wrk decides where they land. For a session to *send* files, declare
+`fetch`: agent `attach`es carry `wrk_sock`/`wrk_tab` (as with `status`), and the
+plugin pushes an offer line —
+`{"cmd":"offer","tab":"<wrk_tab>","offer":"<id>","files":[{"name":"report.md","size":1234,"open":true}]}`.
+wrk refuses names that aren't plain relative paths, shows the files and their
+sizes, and when the user accepts sends a `fetch` per file and writes its output
+to `<transfer dir>/<project>/<name>`, failing a file whose size differs from the
+offer. Files marked `open` that are text open as markdown tabs. With `put`, files
+dropped on (or pasted as paths into) one of the plugin's panes ask "send?"
+(`n` pastes the text as before), and `Alt+p` picks files by path; each goes
+through a `put` command, and the paths its last output lines name are typed
+into the pane. A transfer that moves nothing for 60 s is stopped.
 
 **Reference plugin.** `wrk-claude-plugin` (`crates/claude-plugin`, built with the
 workspace) externalizes wrk's own Claude support: it lists the project's on-disk
