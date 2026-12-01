@@ -255,6 +255,7 @@ back in the status bar. Plugins speak the same socket protocol directly: a
 | `Alt+0` | toggle sidebar |
 | `Alt+t` | toggle split / tabbed layout (persisted per project) |
 | `Alt+h` / `Alt+l` | shrink / grow claude pane (split mode) |
+| `Alt+[` / `Alt+]` | shrink / grow the projects sidebar (or drag its right edge) |
 | `Alt+q` | quit |
 | `Alt+u` | open URL picker (scans the focused pane's scrollback) |
 | `Alt+s` | enter select mode — drag to highlight, release to copy via OSC 52 |
@@ -456,6 +457,8 @@ focus_shell              = "Alt+3"
 toggle_sidebar           = "Alt+0"
 shrink_claude            = "Alt+h"
 grow_claude              = "Alt+l"
+shrink_sidebar           = "Alt+["
+grow_sidebar             = "Alt+]"
 toggle_layout            = "Alt+t"
 new_claude_tab           = "Alt+n"   # only fires while the claude pane is focused
 close_claude_tab         = "Alt+w"

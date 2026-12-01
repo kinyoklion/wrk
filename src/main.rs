@@ -852,6 +852,10 @@ pub struct App {
     pub sidebar_hidden: bool,
     /// Width of the claude pane as a percentage of the content area in Split mode.
     pub claude_pct: u16,
+    /// Width of the sidebar in columns (resized by key or by dragging its edge).
+    pub sidebar_width: u16,
+    /// True while the sidebar's right edge is being dragged.
+    pub sidebar_drag: bool,
     /// When true and the shell pane is focused, wrk's global Alt+… / Ctrl+Space
     /// shortcuts are not intercepted — every key (except F12, which toggles
     /// this flag) is forwarded to the shell PTY. Lets nested apps like tmux,
@@ -946,6 +950,8 @@ impl App {
             layout_mode: LayoutMode::Tabbed,
             sidebar_hidden: false,
             claude_pct: 50,
+            sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+            sidebar_drag: false,
             shell_passthrough: false,
             select_mode: false,
             select_anchor_pane: None,
@@ -3098,6 +3104,9 @@ fn event_loop(
     Ok(())
 }
 
+pub const SIDEBAR_DEFAULT_WIDTH: u16 = 24;
+pub const SIDEBAR_MIN_WIDTH: u16 = 12;
+
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutRects {
     pub sidebar: Option<Rect>,
@@ -3124,7 +3133,7 @@ pub fn compute_layout(body: Rect, app: &App) -> LayoutRects {
     } else {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
+            .constraints([Constraint::Length(app.sidebar_width.clamp(SIDEBAR_MIN_WIDTH, body.width.saturating_sub(20).max(SIDEBAR_MIN_WIDTH))), Constraint::Min(20)])
             .split(body);
         (Some(cols[0]), cols[1])
     };
@@ -3555,6 +3564,12 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         }
         GlobalAction::ShrinkClaude => {
             app.claude_pct = app.claude_pct.saturating_sub(5).max(10);
+        }
+        GlobalAction::ShrinkSidebar => {
+            app.sidebar_width = app.sidebar_width.saturating_sub(2).max(SIDEBAR_MIN_WIDTH);
+        }
+        GlobalAction::GrowSidebar => {
+            app.sidebar_width = app.sidebar_width.saturating_add(2).min(200);
         }
         GlobalAction::GrowClaude => {
             app.claude_pct = (app.claude_pct + 5).min(90);
@@ -4348,6 +4363,30 @@ fn handle_mouse(app: &mut App, m: MouseEvent, area: Rect) {
     if app.select_mode {
         handle_select_mouse(app, &layout, m, pos_x, pos_y);
         return;
+    }
+
+    // Dragging the sidebar's right edge resizes it.
+    match m.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(sb) = layout.sidebar
+                && pos_x + 1 == sb.right()
+                && pos_y >= sb.y
+                && pos_y < sb.bottom()
+            {
+                app.sidebar_drag = true;
+                return;
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) if app.sidebar_drag => {
+            let max = body.width.saturating_sub(20).max(SIDEBAR_MIN_WIDTH);
+            app.sidebar_width = (pos_x.saturating_sub(body.x) + 1).clamp(SIDEBAR_MIN_WIDTH, max);
+            return;
+        }
+        MouseEventKind::Up(MouseButton::Left) if app.sidebar_drag => {
+            app.sidebar_drag = false;
+            return;
+        }
+        _ => {}
     }
 
     // Sidebar clicks always belong to us, never to a PTY. The wheel scrolls
