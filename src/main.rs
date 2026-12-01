@@ -3133,7 +3133,13 @@ pub fn compute_layout(body: Rect, app: &App) -> LayoutRects {
     } else {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(app.sidebar_width.clamp(SIDEBAR_MIN_WIDTH, body.width.saturating_sub(20).max(SIDEBAR_MIN_WIDTH))), Constraint::Min(20)])
+            .constraints([
+                Constraint::Length(app.sidebar_width.clamp(
+                    SIDEBAR_MIN_WIDTH,
+                    body.width.saturating_sub(20).max(SIDEBAR_MIN_WIDTH),
+                )),
+                Constraint::Min(20),
+            ])
             .split(body);
         (Some(cols[0]), cols[1])
     };
