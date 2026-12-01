@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.18](https://github.com/kinyoklion/wrk/compare/wrk-v0.1.17...wrk-v0.1.18) (2026-12-01)
+
+### Features
+
+* **sidebar:** resize the projects list (#124) ([#124](https://github.com/kinyoklion/wrk/issues/124)) ([#123](https://github.com/kinyoklion/wrk/issues/123))
+
 ## [0.1.17](https://github.com/kinyoklion/wrk/compare/wrk-v0.1.16...wrk-v0.1.17) (2026-11-29)
 
 ### Features
