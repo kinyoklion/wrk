@@ -38,6 +38,8 @@ pub enum Request {
     Open(OpenRequest),
     /// Update a Claude tab's status (`wrk hook`).
     Status(StatusUpdate),
+    /// A Claude tab's session opened a pull request (`wrk hook pr`).
+    Pr(PrReport),
     /// Start or end an in-TUI code review (`wrk review`).
     Review(ReviewRequest),
     /// Ask the user a yes/no question (`wrk confirm`); answered with a
@@ -315,6 +317,19 @@ pub struct StatusUpdate {
     /// `clear`, `compact`), used to tell a continued conversation from a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+}
+
+/// A pull request a tab's session opened, seen by `wrk hook pr` (a
+/// `PostToolUse` hook on Bash).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrReport {
+    /// The tab's opaque id (from `WRK_TAB`).
+    pub tab: String,
+    /// The agent's session id, from the hook event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// `https://github.com/<owner>/<repo>/pull/<n>`.
+    pub url: String,
 }
 
 /// A `wrk review` request from a Claude session: start a review of its project's
@@ -602,6 +617,19 @@ mod tests {
                 source: None,
             })
         );
+    }
+
+    #[test]
+    fn pr_report_round_trips() {
+        let req = Request::Pr(PrReport {
+            tab: "tab2".into(),
+            session_id: Some("s-1".into()),
+            url: "https://github.com/o/r/pull/3".into(),
+        });
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.starts_with(r#"{"cmd":"pr","#), "{json}");
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        assert!(!req.is_api());
     }
 
     #[test]

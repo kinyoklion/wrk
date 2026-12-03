@@ -86,6 +86,16 @@ project. Linux-only, native rendering (via your terminal), built on
   send them the other way: wrk copies them into the session and types their
   paths there into the pane, as a terminal types a dropped file's path. Needs
   a plugin that supports it; see Session plugins below.
+- **Pull requests sessions open** — when a Claude session opens a pull
+  request with `gh pr create`, wrk records it against that session (a
+  `PostToolUse` hook; see Status hooks) and keeps it after the session ends.
+  Its sidebar row gets a `⇡` (with a count past one), colored by the most
+  urgent of its PRs: red for failing checks or changes requested, yellow for
+  checks still running, green for open, magenta once all are merged or closed.
+  **`Alt+g`** lists every PR across projects, newest first, with its state,
+  checks, review and session. wrk polls open PRs with `gh pr view` every five
+  minutes (so `gh` must be installed and signed in); a session plugin can
+  report its own sessions' PRs too. See [Pull requests](#pull-requests).
 - **Mouse**: click panes / tabs / projects to focus, double-click a project to
   open it, scroll wheel paginates the alacritty scrollback (10k lines) and
   scrolls the project list when the pointer is over it.
@@ -264,6 +274,7 @@ back in the status bar. Plugins speak the same socket protocol directly: a
 | `Alt+e` | summon a widget (a picker when you have several), or hide the one on screen |
 | `Alt+o` / `Alt+c` | open / clear the notification on the top row (fall through to the pane when there's none) |
 | `Alt+p` | send local files into the focused remote tab's or shell's session (a plugin's, with `put`) |
+| `Alt+g` | list the pull requests sessions opened (see [Pull requests](#pull-requests)) |
 
 **Shell-pane passthrough.** When toggled on, wrk forwards every key (including
 `Alt+…` and `Ctrl+Space`) directly to the shell pane's PTY — useful for nested
@@ -474,6 +485,13 @@ widgets                  = "Alt+e"   # summon / hide a widget
 open_notification        = "Alt+o"
 clear_notification       = "Alt+c"
 send_files               = "Alt+p"   # send local files to a remote session
+pull_requests            = "Alt+g"   # the pull requests sessions opened
+
+# Pull requests sessions open (see "Pull requests").
+[prs]
+enabled = true   # record and show them
+poll    = "5m"   # how often open PRs' status is asked of `gh`
+keep    = "90d"  # how long a merged or closed PR is kept (s, m, h, d, w)
 
 # Files sent from plugin sessions are saved in <dir>/<project>/ (a listed
 # project's is <dir>/<plugin>/<id>/). One sent again replaces the earlier copy.
@@ -484,7 +502,7 @@ dir = "~/Downloads/wrk"
 [widget.prs]
 command = ["/path/to/examples/widgets/github-prs.sh"]
 title   = "Pull requests"
-key     = "Alt+g"        # optional direct key
+key     = "Alt+y"        # optional direct key (not one of the global keys above)
 # scope = "global"       # default "project": one per project, run in its dir
 # autostart = true       # global widgets: start hidden at launch
 ```
@@ -493,7 +511,8 @@ key     = "Alt+g"        # optional direct key
 
 Adds hook entries to `~/.claude/settings.json` — `UserPromptSubmit` (busy),
 `Stop` (stopped), `Notification` (waiting on you), plus `PreToolUse`/`Task` and
-`SubagentStop` to track sub-agents — that run `wrk hook <kind>`. That command
+`SubagentStop` to track sub-agents, and `PostToolUse`/`Bash` to record the pull
+requests a session opens — that run `wrk hook <kind>`. That command
 pushes the state to the running wrk over its Unix socket (`WRK_SOCK`), tagged
 with the tab id (`WRK_TAB`); there are no status files and no polling. The hook
 commands are gated on `[ -n "$WRK_SOCK" ]` and only fire for sessions launched by
@@ -511,6 +530,37 @@ future Kimi build honors them.
 `install-hooks` also installs three **skills** into `~/.claude/skills/`:
 `wrk-view` (open a file), and `start-local-review` / `end-local-review` (the code
 review below).
+
+### Pull requests
+
+`wrk hook pr` (the `PostToolUse`/`Bash` hook) records a pull request when the
+command ran `gh pr create` and printed a `https://github.com/<owner>/<repo>/pull/<n>`
+URL; anything else, `gh pr view` included, is ignored, and the hook never prints
+or fails. wrk records it against the tab's project and session in
+`$XDG_STATE_HOME/wrk/prs.json` (default `~/.local/state/wrk/prs.json`, written
+atomically; it isn't meant to be edited) and asks `gh pr view` for its title,
+state, checks and review: at once, then every `[prs] poll` (5 minutes). Merged
+and closed PRs aren't asked about again, and are removed once they've been
+finished for `[prs] keep` (90 days). If `gh` is missing or fails, the PRs stay
+as recorded and the list shows why. Only github.com is recognized.
+
+**`Alt+g`** opens the list:
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` (or `j` / `k`) | move |
+| `Enter` | show the session that opened it (its project, if the session has closed) |
+| `o` | open the PR in the browser (`xdg-open`) |
+| `y` | copy its URL (OSC 52) |
+| `r` | poll every open PR now |
+| `m` | show merged and closed PRs that finished more than a week ago (hidden by default) |
+| `/` | filter by repo, number, title, project or session; `Enter` keeps it, `Esc` clears it |
+| `Esc` / `q` | close |
+
+A session plugin that advertises `prs` reports its own sessions' PRs (asked
+alongside its project listing, held in memory, and not polled by wrk), and
+they're listed and marked exactly like local ones. Set `[prs] enabled = false`
+to turn all of this off.
 
 ### Session plugins
 

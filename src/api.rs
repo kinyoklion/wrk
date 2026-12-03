@@ -71,7 +71,7 @@ pub struct SessionEntry {
 
 /// What a session id points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     Tab { project: String, index: usize },
     Shell { project: String },
 }
@@ -385,7 +385,7 @@ impl App {
 
     /// Show a session: open its project on that tab (or its shell), focus it,
     /// and get any widget out of the way.
-    fn focus_target(&mut self, target: &Target, body: Rect) {
+    pub(crate) fn focus_target(&mut self, target: &Target, body: Rect) {
         self.hide_widget();
         match target {
             Target::Tab { project, index } => {

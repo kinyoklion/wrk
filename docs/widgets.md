@@ -19,7 +19,7 @@ In `~/.config/wrk/settings.toml`:
 [widget.prs]
 command = ["/path/to/github-prs.sh"]   # required: the program and its args
 title   = "Pull requests"              # overlay title (default: the name)
-key     = "Alt+g"                      # optional: summon this widget directly
+key     = "Alt+y"                      # optional: summon this widget directly
 scope   = "project"                    # "project" (default) or "global"
 # For a global widget only:
 # cwd       = "~/src"                  # working directory (default $HOME)

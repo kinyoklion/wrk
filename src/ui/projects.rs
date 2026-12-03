@@ -83,6 +83,8 @@ pub struct SessionInfo {
     pub kind: SessionKind,
     /// The tab currently on screen (the active project's shown tab).
     pub active: bool,
+    /// The pull requests its session opened, if any.
+    pub pr: Option<crate::prs::PrMarker>,
 }
 
 /// What the sidebar lists under one project.
@@ -475,12 +477,28 @@ impl ProjectSidebar {
             // Persisted but not running: opening the project resumes it.
             Style::default().fg(theme.hint)
         };
-        let room = width.saturating_sub(cell_width(INDENT) + cell_width(glyph));
-        Line::from(vec![
+        // `⇡` (with the count past one) for the PRs the session opened,
+        // colored by the most urgent.
+        let marker = session.pr.map(|m| {
+            let text = if m.count > 1 {
+                format!(" ⇡{}", m.count)
+            } else {
+                " ⇡".to_string()
+            };
+            Span::styled(
+                text,
+                Style::default().fg(super::prs::urgency_color(m.urgency, theme)),
+            )
+        });
+        let marker_width = marker.as_ref().map_or(0, |m| m.width());
+        let room = width.saturating_sub(cell_width(INDENT) + cell_width(glyph) + marker_width);
+        let mut spans = vec![
             Span::raw(INDENT),
             Span::styled(glyph, Style::default().fg(color)),
             Span::styled(truncate_to_width(&session.name, room), name_style),
-        ])
+        ];
+        spans.extend(marker);
+        Line::from(spans)
     }
 }
 
@@ -645,6 +663,7 @@ mod tests {
 
     fn agent(name: &str) -> SessionInfo {
         SessionInfo {
+            pr: None,
             name: name.to_string(),
             kind: SessionKind::Agent(ProjectStatus::Waiting),
             active: false,

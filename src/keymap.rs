@@ -52,6 +52,8 @@ pub enum GlobalAction {
     ClearNotification,
     /// Send local files into the focused plugin pane's session.
     SendFiles,
+    /// List the pull requests sessions opened.
+    PullRequests,
 }
 
 impl GlobalAction {
@@ -83,6 +85,7 @@ impl GlobalAction {
             Self::OpenNotification => "Alt+o",
             Self::ClearNotification => "Alt+c",
             Self::SendFiles => "Alt+p",
+            Self::PullRequests => "Alt+g",
         }
     }
 
@@ -113,6 +116,7 @@ impl GlobalAction {
         Self::OpenNotification,
         Self::ClearNotification,
         Self::SendFiles,
+        Self::PullRequests,
     ];
 }
 
@@ -334,6 +338,7 @@ fn action_name(a: GlobalAction) -> &'static str {
         GlobalAction::OpenNotification => "open_notification",
         GlobalAction::ClearNotification => "clear_notification",
         GlobalAction::SendFiles => "send_files",
+        GlobalAction::PullRequests => "pull_requests",
     }
 }
 

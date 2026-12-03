@@ -9,7 +9,7 @@
 #   [widget.prs]
 #   command = ["/path/to/github-prs.sh"]
 #   title = "Pull requests"
-#   key = "Alt+g"        # optional: summon it directly
+#   key = "Alt+y"        # optional: summon it directly
 #
 # Esc (in fzf) or q (in the menu) closes the widget.
 set -uo pipefail

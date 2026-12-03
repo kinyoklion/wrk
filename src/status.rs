@@ -145,6 +145,13 @@ const HOOKS: &[HookSpec] = &[
         matcher: "",
         kind: "subagent-stop",
     },
+    // Records a pull request the command opened (`gh pr create`); see
+    // `crate::prs::detect`.
+    HookSpec {
+        event: "PostToolUse",
+        matcher: "Bash",
+        kind: "pr",
+    },
 ];
 
 /// Substrings that identify a hook entry as one wrk wrote. `WRK_SOCK` marks the
