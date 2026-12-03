@@ -27,11 +27,12 @@ use serde::de::IgnoredAny;
 use wrk_plugin::client;
 pub use wrk_plugin::proto::Capabilities;
 use wrk_plugin::proto::{
-    AttachKind, AttachRequest, HelloResponse, ListResponse, OfferedFile, ProjectPayload, Request,
-    TransferResponse,
+    AttachKind, AttachRequest, HelloResponse, ListResponse, OfferedFile, ProjectPayload,
+    PrsResponse, Request, TransferResponse,
 };
 pub use wrk_plugin::proto::{
     AttachResponse, CreateResponse, FormResponse, PluginSession, ProjectsResponse, RemoveResponse,
+    SessionPr,
 };
 
 use crate::settings::PluginConfig;
@@ -115,6 +116,8 @@ pub enum Job {
     },
     /// Send local files into a session.
     Put(Outgoing),
+    /// List the pull requests the plugin's sessions opened.
+    ListPrs,
 }
 
 /// Which of a plugin's forms a [`PluginEvent::Form`] is.
@@ -190,6 +193,11 @@ pub enum PluginEvent {
         plugin: String,
         send: Outgoing,
         results: Vec<Result<String>>,
+    },
+    /// `Ok(None)`: the plugin doesn't report pull requests.
+    Prs {
+        plugin: String,
+        result: Result<Option<Vec<SessionPr>>>,
     },
 }
 
@@ -597,6 +605,17 @@ impl Worker {
                     results,
                 }
             }
+            Job::ListPrs => {
+                let result = self.connect(true).and_then(|conn| {
+                    if !conn.caps.prs {
+                        return Ok(None);
+                    }
+                    let prs: PrsResponse =
+                        client::call(&conn.socket, &Request::ListPrs, conn.timeout)?;
+                    Ok(Some(prs.prs))
+                });
+                PluginEvent::Prs { plugin, result }
+            }
         })
     }
 
@@ -822,6 +841,19 @@ pub(crate) mod tests {
                     )),
                     ..Default::default()
                 }),
+                Request::ListPrs => proto::ok_reply(&proto::PrsResponse {
+                    prs: vec![proto::SessionPr {
+                        project: "b1".into(),
+                        session: "p/main".into(),
+                        session_live: true,
+                        pr: proto::PullRequest {
+                            state: proto::PrState::Open,
+                            title: Some("Fake change".into()),
+                            ..proto::PullRequest::from_url("https://github.com/o/r/pull/7", 1)
+                                .unwrap()
+                        },
+                    }],
+                }),
             };
             let _ = (&stream).write_all(format!("{}\n", reply.unwrap()).as_bytes());
         }
@@ -867,6 +899,7 @@ pub(crate) mod tests {
             close_listed: true,
             fetch: true,
             put: true,
+            prs: true,
         };
         serve_fake(UnixListener::bind(socket).unwrap(), all, None, None);
     }
@@ -1203,6 +1236,44 @@ pub(crate) mod tests {
                 assert_eq!(purpose, FormFor::Remove);
                 assert!(result.unwrap_err().to_string().contains("can't remove"));
             }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_plugin_lists_its_sessions_pull_requests_only_with_prs() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let _seen = spawn_fake(
+            &socket,
+            Capabilities {
+                projects: true,
+                prs: true,
+                ..Default::default()
+            },
+        );
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        match host.worker("p").run(Job::ListPrs) {
+            Some(PluginEvent::Prs { plugin, result }) => {
+                assert_eq!(plugin, "p");
+                let prs = result.unwrap().expect("it reports PRs");
+                assert_eq!(prs.len(), 1);
+                assert_eq!(
+                    (prs[0].project.as_str(), prs[0].session.as_str()),
+                    ("b1", "p/main")
+                );
+                assert_eq!(prs[0].pr.number, 7);
+                assert_eq!(prs[0].pr.title.as_deref(), Some("Fake change"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let _seen = spawn_fake(&socket, Capabilities::default());
+        let mut host = super::tests::host(dir.path(), config(None, Some(&socket)));
+        match host.worker("p").run(Job::ListPrs) {
+            Some(PluginEvent::Prs { result, .. }) => assert!(result.unwrap().is_none()),
             other => panic!("{other:?}"),
         }
     }

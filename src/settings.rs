@@ -73,6 +73,81 @@ pub struct Settings {
     /// Moving files to and from plugin sessions (`[transfer]`).
     #[serde(default)]
     pub transfer: TransferConfig,
+    /// Tracking the pull requests sessions open (`[prs]`).
+    #[serde(default)]
+    pub prs: PrsConfig,
+}
+
+/// `[prs]`: tracking the pull requests sessions open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrsConfig {
+    /// Record and show them (default `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// How often open PRs' status is polled with `gh` (default `"5m"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<String>,
+    /// How long a merged or closed PR is kept (default `"90d"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
+}
+
+impl PrsConfig {
+    pub const DEFAULT_POLL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    pub const DEFAULT_KEEP: std::time::Duration = std::time::Duration::from_secs(90 * 86_400);
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// The poll interval; an unparsable or zero value falls back to the default.
+    pub fn poll(&self) -> std::time::Duration {
+        self.poll
+            .as_deref()
+            .and_then(parse_duration)
+            .filter(|d| !d.is_zero())
+            .unwrap_or(Self::DEFAULT_POLL)
+    }
+
+    /// How long finished PRs are kept; unparsable falls back to the default.
+    pub fn keep(&self) -> std::time::Duration {
+        self.keep
+            .as_deref()
+            .and_then(parse_duration)
+            .unwrap_or(Self::DEFAULT_KEEP)
+    }
+
+    /// Settings that don't parse, for a startup warning.
+    pub fn warnings(&self) -> Vec<String> {
+        [("poll", &self.poll), ("keep", &self.keep)]
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let value = value.as_deref()?;
+                parse_duration(value).is_none().then(|| {
+                    format!("[prs] {key}: can't read '{value}' (use e.g. \"30s\", \"5m\", \"2h\", \"90d\")")
+                })
+            })
+            .collect()
+    }
+}
+
+/// Parse a duration like `"30s"`, `"5m"`, `"2h"`, `"90d"` or `"1w"` (a bare
+/// number is seconds).
+pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (number, unit) = s.split_at(split);
+    let n: u64 = number.parse().ok()?;
+    let secs = match unit.trim() {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 7 * 86_400,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(n.checked_mul(secs)?))
 }
 
 /// `[transfer]`: where files sent from plugin sessions are saved.
@@ -103,6 +178,7 @@ impl Default for Settings {
             plugin: BTreeMap::new(),
             widget: BTreeMap::new(),
             transfer: TransferConfig::default(),
+            prs: PrsConfig::default(),
         }
     }
 }
@@ -668,6 +744,7 @@ pub struct GlobalKeysConfig {
     pub open_notification: Option<String>,
     pub clear_notification: Option<String>,
     pub send_files: Option<String>,
+    pub pull_requests: Option<String>,
 }
 
 impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
@@ -697,6 +774,7 @@ impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
             GlobalAction::OpenNotification => &self.open_notification,
             GlobalAction::ClearNotification => &self.clear_notification,
             GlobalAction::SendFiles => &self.send_files,
+            GlobalAction::PullRequests => &self.pull_requests,
         };
         s.as_deref()
     }
@@ -884,6 +962,33 @@ mod tests {
             assert_eq!(HarnessKind::from_id(h.id()), Some(h));
         }
         assert_eq!(HarnessKind::from_id("nope"), None);
+    }
+
+    // --- Pull requests ---
+
+    #[test]
+    fn prs_settings_default_and_parse() {
+        let s = Settings::default();
+        assert!(s.prs.enabled());
+        assert_eq!(s.prs.poll(), PrsConfig::DEFAULT_POLL);
+        assert_eq!(s.prs.keep(), PrsConfig::DEFAULT_KEEP);
+        let s: Settings =
+            toml::from_str("[prs]\nenabled = false\npoll = \"90s\"\nkeep = \"2w\"\n").unwrap();
+        assert!(!s.prs.enabled());
+        assert_eq!(s.prs.poll(), std::time::Duration::from_secs(90));
+        assert_eq!(s.prs.keep(), std::time::Duration::from_secs(14 * 86_400));
+        assert!(s.prs.warnings().is_empty());
+        let s: Settings = toml::from_str("[prs]\npoll = \"soon\"\n").unwrap();
+        assert_eq!(s.prs.poll(), PrsConfig::DEFAULT_POLL);
+        assert_eq!(s.prs.warnings().len(), 1);
+        for (text, secs) in [("30", 30), ("5m", 300), ("2h", 7200), ("90d", 7_776_000)] {
+            assert_eq!(
+                parse_duration(text),
+                Some(std::time::Duration::from_secs(secs))
+            );
+        }
+        assert_eq!(parse_duration("m"), None);
+        assert_eq!(parse_duration("5y"), None);
     }
 
     // --- Session plugins ---

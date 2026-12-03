@@ -167,7 +167,9 @@ impl Plugin {
             | Request::Remove { .. }
             // Its sessions are local: their files are already here.
             | Request::Fetch { .. }
-            | Request::Put { .. } => Ok(proto::error_reply("not supported by this plugin")),
+            | Request::Put { .. }
+            // wrk's own hook records the PRs of local sessions.
+            | Request::ListPrs => Ok(proto::error_reply("not supported by this plugin")),
         }
     }
 

@@ -2,6 +2,7 @@ pub mod form;
 pub mod modal;
 pub mod projects;
 pub mod prompt;
+pub mod prs;
 pub mod review;
 
 use ratatui::Frame;
@@ -78,7 +79,11 @@ pub(crate) fn project_view(
     sessions: &HashMap<String, ProjectSession>,
     project: &Project,
     is_active: bool,
+    prs: &HashMap<(String, String), crate::prs::PrMarker>,
 ) -> ProjectView {
+    let pr = |session_id: Option<&String>| {
+        session_id.and_then(|id| prs.get(&(project.name.clone(), id.clone())).copied())
+    };
     match sessions.get(&project.name) {
         Some(session) => ProjectView {
             loaded: true,
@@ -93,6 +98,10 @@ pub(crate) fn project_view(
                         Tab::Markdown(_) => SessionKind::Markdown,
                     },
                     active: is_active && i == session.active_tab,
+                    pr: match tab {
+                        Tab::Claude(c) => pr(c.session_id.as_ref()),
+                        Tab::Markdown(_) => None,
+                    },
                 })
                 .collect(),
         },
@@ -108,6 +117,7 @@ pub(crate) fn project_view(
                             .map_or(ProjectStatus::None, listed_status),
                     ),
                     active: false,
+                    pr: pr(sr.session_id.as_ref()),
                 })
                 .collect(),
         },
@@ -233,6 +243,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
             ModalState::Prompt(m) => {
                 m.render(area, frame.buffer_mut(), &theme);
+            }
+            ModalState::PullRequests(m) => {
+                if let Some(cursor) = m.render(area, frame.buffer_mut(), &theme) {
+                    frame.set_cursor_position(cursor);
+                }
             }
         }
         return;
@@ -973,6 +988,8 @@ pub enum ModalState {
     Prompt(prompt::PromptModal),
     /// Picking local files to send into a plugin pane's session.
     SendFiles(modal::SendFilesModal),
+    /// The list of pull requests sessions opened (`Alt+g`).
+    PullRequests(prs::PrListModal),
 }
 
 #[cfg(test)]

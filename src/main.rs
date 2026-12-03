@@ -5,6 +5,7 @@ mod notifications;
 mod pane;
 mod plugin;
 mod proc;
+mod prs;
 mod remote;
 mod review;
 mod session;
@@ -315,6 +316,20 @@ fn cmd_hook(kind: &str, _harness: Option<&str>) -> Result<()> {
     let (Ok(sock), Ok(tab)) = (std::env::var("WRK_SOCK"), std::env::var("WRK_TAB")) else {
         return Ok(());
     };
+    // `pr` (a PostToolUse hook on Bash): report a PR the command opened.
+    if kind == "pr" {
+        let event = read_stdin_hook_json();
+        if let Some(url) = event.as_ref().and_then(prs::detect) {
+            let session_id = event.as_ref().and_then(|e| hook_field(e, "session_id"));
+            let req = ipc::Request::Pr(ipc::PrReport {
+                tab,
+                session_id,
+                url,
+            });
+            let _ = ipc::send(Path::new(&sock), &req);
+        }
+        return Ok(());
+    }
     let Some(kind) = status::StatusKind::from_arg(kind) else {
         return Ok(());
     };
@@ -334,26 +349,34 @@ fn cmd_hook(kind: &str, _harness: Option<&str>) -> Result<()> {
 /// agent writes the JSON and closes stdin, so the read ends promptly at EOF; an
 /// interactive stdin (a manual `wrk hook` run) is skipped rather than blocking.
 fn read_stdin_hook_event() -> (Option<String>, Option<String>) {
+    let Some(value) = read_stdin_hook_json() else {
+        return (None, None);
+    };
+    (
+        hook_field(&value, "session_id"),
+        hook_field(&value, "source"),
+    )
+}
+
+/// The hook event JSON on stdin, if there is one (see [`read_stdin_hook_event`]).
+fn read_stdin_hook_json() -> Option<serde_json::Value> {
     use std::io::{IsTerminal, Read};
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
-        return (None, None);
+        return None;
     }
     let mut buf = String::new();
-    if stdin.lock().read_to_string(&mut buf).is_err() {
-        return (None, None);
-    }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(buf.trim()) else {
-        return (None, None);
-    };
-    let field = |k: &str| {
-        value
-            .get(k)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    (field("session_id"), field("source"))
+    stdin.lock().read_to_string(&mut buf).ok()?;
+    serde_json::from_str(buf.trim()).ok()
+}
+
+/// A non-empty string field of a hook event.
+fn hook_field(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// Start or end an in-TUI code review in the running wrk instance:
@@ -911,6 +934,8 @@ pub struct App {
     /// `wrk api create` requests waiting on their plugin, by ticket.
     pub api_creates: Vec<api::PendingCreate>,
     pub next_create_ticket: u64,
+    /// The pull requests sessions opened: recorded, polled, and plugins'.
+    pub prs: prs::PrTracker,
 }
 
 impl App {
@@ -930,6 +955,10 @@ impl App {
         }
         let (widget_keys, widget_key_warnings) = widget::summon_keys(&settings.widget, &keymap);
         for w in widget_key_warnings {
+            push_error(&mut error, w);
+        }
+        let (prs, prs_warning) = prs::PrTracker::new(&settings.prs);
+        for w in settings.prs.warnings().into_iter().chain(prs_warning) {
             push_error(&mut error, w);
         }
         let mut app = Self {
@@ -971,6 +1000,7 @@ impl App {
             prompts: std::collections::VecDeque::new(),
             api_creates: Vec::new(),
             next_create_ticket: 1,
+            prs,
         };
         app.plugin_names = app.settings.plugin_names();
         app.refresh_sidebar();
@@ -1008,8 +1038,9 @@ impl App {
                 projects: group.projects.iter().collect(),
             });
         }
+        let prs = self.pr_markers();
         self.sidebar.rebuild(&groups, |p| {
-            ui::project_view(&self.sessions, p, active == Some(p.name.as_str()))
+            ui::project_view(&self.sessions, p, active == Some(p.name.as_str()), &prs)
         });
         if self.focus != Focus::Projects
             && let Some(name) = active
@@ -1888,7 +1919,15 @@ impl App {
                 result,
             } => self.show_plugin_sessions(&plugin, &project, result),
             plugin::PluginEvent::Projects { plugin, result } => {
+                let listed = matches!(result, Ok(Some(_)));
                 self.apply_listing(&plugin, result, body);
+                // A plugin's PRs are asked for whenever its projects are.
+                if listed {
+                    self.poll_plugin_prs(&plugin);
+                }
+            }
+            plugin::PluginEvent::Prs { plugin, result } => {
+                self.apply_plugin_prs(&plugin, result);
             }
             plugin::PluginEvent::Form {
                 plugin,
@@ -2162,6 +2201,7 @@ impl App {
         match req {
             ipc::Request::Open(open) => self.handle_open_request(open),
             ipc::Request::Status(update) => self.handle_status_update(update),
+            ipc::Request::Pr(report) => self.handle_pr_report(report),
             ipc::Request::Offer(offer) => self.handle_offer(offer),
             ipc::Request::Review(review) => self.handle_review_request(review),
             ipc::Request::Confirm(confirm) => {
@@ -2864,6 +2904,16 @@ fn copy_to_clipboard(text: &str) {
     write_to_host(&osc52(text, false));
 }
 
+/// Open `url` in the desktop's browser (`xdg-open`), as the link picker does.
+fn open_url(url: &str) {
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 /// The OSC 52 sequence that puts `text` on the clipboard, or on the primary
 /// selection when `primary`.
 fn osc52(text: &str, primary: bool) -> String {
@@ -3033,6 +3083,7 @@ fn event_loop(
 ) -> Result<()> {
     while !app.should_quit {
         app.poll_remote();
+        app.tick_prs();
         app.ensure_remote_panes();
         app.refresh_sidebar();
         terminal.draw(|frame| ui::draw(frame, app))?;
@@ -3639,6 +3690,7 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
             app.next_tab();
         }
         GlobalAction::SendFiles => app.open_send_files(),
+        GlobalAction::PullRequests => app.open_pr_list(),
         GlobalAction::OpenMarkdown => {
             if app.active_project_name.is_none() {
                 push_error(&mut app.error, "open markdown: open a project first".into());
@@ -3773,6 +3825,11 @@ fn handle_paste(app: &mut App, content: String, body: Rect) {
                 for c in payload.chars() {
                     m.push_char(c);
                 }
+            }
+            ModalState::PullRequests(m) if m.filtering => {
+                m.query
+                    .push_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
+                m.selected = 0;
             }
             // ConfirmDelete is y/n only; ClaudeTabPicker with the list focused
             // has no text input to append to.
@@ -3978,6 +4035,10 @@ fn handle_filter_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
 }
 
 fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
+    if matches!(app.modal, Some(ModalState::PullRequests(_))) {
+        app.pr_list_key(key, body);
+        return Ok(());
+    }
     let mut consumed_modal = None;
     // Deferred so the markdown file is opened after `m`'s borrow of `app.modal`
     // ends (opening needs `&mut app`).
@@ -4194,6 +4255,8 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             },
             _ => {}
         },
+        // Handled at the top, by `App::pr_list_key`.
+        ModalState::PullRequests(_) => {}
         ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => match key.code {
             KeyCode::Esc => consumed_modal = Some(()),
             KeyCode::Up => m.select_prev(),
@@ -4242,12 +4305,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }
             Some(ModalState::UrlPicker(m)) => {
                 if let Some(url) = m.confirmed_url {
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg(&url)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                    open_url(&url);
                 }
             }
             _ => {}

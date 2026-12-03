@@ -102,6 +102,10 @@ pub enum Request {
         name: String,
         size: u64,
     },
+    /// List the pull requests the plugin's sessions opened ([`PrsResponse`]),
+    /// including those of sessions that have since closed. Only sent with the
+    /// `prs` capability, on the same cadence as `list_projects`.
+    ListPrs,
 }
 
 /// The project a request is about: its name, its local directory, and the
@@ -198,6 +202,9 @@ pub struct Capabilities {
     /// `put` is supported: wrk can send local files into a session (a file
     /// dropped or pasted into one of its panes, or picked with a key).
     pub put: bool,
+    /// `list_prs` is supported: the plugin reports the pull requests its
+    /// sessions opened, which wrk shows beside its own.
+    pub prs: bool,
 }
 
 /// Reply to [`Request::Hello`].
@@ -487,6 +494,123 @@ impl Offer {
     }
 }
 
+/// Whether a pull request is open, and how it ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrState {
+    Open,
+    /// Open, as a draft.
+    Draft,
+    Merged,
+    /// Closed without merging.
+    Closed,
+    /// Not polled yet, or a state this version doesn't know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl PrState {
+    /// Merged or closed: nothing will change any more.
+    pub fn is_finished(self) -> bool {
+        matches!(self, PrState::Merged | PrState::Closed)
+    }
+}
+
+/// The combined state of a pull request's checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Checks {
+    Pending,
+    Passing,
+    Failing,
+    /// A value this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A pull request's review decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+    /// A value this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A pull request a session opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PullRequest {
+    /// `https://github.com/<owner>/<repo>/pull/<n>`: what identifies it.
+    pub url: String,
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u64,
+    /// From the first status poll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Unix seconds, when the session opened it.
+    pub opened_at: u64,
+    pub state: PrState,
+    /// `None`: no checks, or not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Checks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+    /// Unix seconds of the last successful status poll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<u64>,
+}
+
+impl PullRequest {
+    /// A pull request known only by its URL, as a session just opened it:
+    /// `repo` and `number` parsed from a `github.com` URL (`None` for any
+    /// other), the status unknown until it's polled.
+    pub fn from_url(url: &str, opened_at: u64) -> Option<PullRequest> {
+        let rest = url.strip_prefix("https://github.com/")?;
+        let mut parts = rest.split('/');
+        let (owner, name, pull, number) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        if owner.is_empty() || name.is_empty() || pull != "pull" || parts.next().is_some() {
+            return None;
+        }
+        let number = number.parse().ok()?;
+        Some(PullRequest {
+            url: url.to_string(),
+            repo: format!("{owner}/{name}"),
+            number,
+            opened_at,
+            ..Default::default()
+        })
+    }
+}
+
+/// One pull request with the session that opened it, as [`PrsResponse`]
+/// lists them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionPr {
+    /// The [`RemoteProject::id`] the session belongs to.
+    pub project: String,
+    /// The [`PluginSession::id`] that opened it.
+    pub session: String,
+    /// False once the session was closed (its PRs are still listed).
+    pub session_live: bool,
+    #[serde(flatten)]
+    pub pr: PullRequest,
+}
+
+/// Reply to [`Request::ListPrs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrsResponse {
+    pub prs: Vec<SessionPr>,
+}
+
 impl AttachResponse {
     /// The plugin returned nothing to spawn.
     pub fn is_declined(&self) -> bool {
@@ -755,6 +879,63 @@ mod tests {
         assert_eq!(line["files"][0]["open"], true);
         assert!(line["files"][1].get("open").is_none(), "false is left out");
         assert_eq!(serde_json::from_value::<Offer>(line).unwrap(), offer);
+    }
+
+    #[test]
+    fn pull_requests_round_trip_and_tolerate_the_unknown() {
+        assert_eq!(
+            serde_json::to_string(&Request::ListPrs).unwrap(),
+            r#"{"method":"list_prs"}"#
+        );
+        let hello: HelloResponse =
+            parse_reply(r#"{"ok":true,"capabilities":{"prs":true}}"#).unwrap();
+        assert!(hello.capabilities.prs);
+
+        let pr = PullRequest {
+            title: Some("Add things".into()),
+            state: PrState::Open,
+            checks: Some(Checks::Failing),
+            review: Some(Review::ChangesRequested),
+            checked_at: Some(20),
+            ..PullRequest::from_url("https://github.com/o/r/pull/12", 10).unwrap()
+        };
+        assert_eq!((pr.repo.as_str(), pr.number), ("o/r", 12));
+        let listed = PrsResponse {
+            prs: vec![SessionPr {
+                project: "vm-1".into(),
+                session: "s1".into(),
+                session_live: true,
+                pr: pr.clone(),
+            }],
+        };
+        let line = ok_reply(&listed).unwrap();
+        assert!(
+            line.contains(r#""url":"https://github.com/o/r/pull/12""#),
+            "{line}"
+        );
+        assert!(line.contains(r#""review":"changes_requested""#), "{line}");
+        assert_eq!(parse_reply::<PrsResponse>(&line).unwrap(), listed);
+
+        // Newer states and missing fields still parse.
+        let odd: PrsResponse = parse_reply(
+            r#"{"ok":true,"prs":[{"project":"p","session":"s","url":"u","state":"queued",
+                "checks":"skipped","review":"dismissed","extra":1}]}"#,
+        )
+        .unwrap();
+        let odd = &odd.prs[0];
+        assert_eq!(odd.pr.state, PrState::Unknown);
+        assert_eq!(odd.pr.checks, Some(Checks::Unknown));
+        assert_eq!(odd.pr.review, Some(Review::Unknown));
+        assert!(!odd.session_live && odd.pr.number == 0);
+
+        for bad in [
+            "https://gitlab.com/o/r/pull/1",
+            "https://github.com/o/r/issues/1",
+            "https://github.com/o/r/pull/x",
+            "https://github.com/o/r/pull/1/files",
+        ] {
+            assert_eq!(PullRequest::from_url(bad, 0), None, "{bad}");
+        }
     }
 
     #[test]

@@ -119,6 +119,7 @@ capabilities you advertise in `hello`.
 | `close_listed` | closing one of your listed tabs (`Alt+w`) sends `close` and drops the tab: you end the session | closing a listed tab only detaches its pane, and the tab stays |
 | `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does), takes the file offers you push there, and sends `fetch` for each file the user accepts | your sessions can't send files to wrk |
 | `put` | lets the user send local files into one of your panes' sessions (by dropping them on the pane, or `Alt+p`), with a `put` per file | files dropped on your panes are pasted as text |
+| `prs` | sends `list_prs` alongside `list_projects`, and shows the pull requests your sessions opened in the sidebar and its pull request list (`Alt+g`) | only PRs opened by local sessions are shown |
 
 wrk asks **once per daemon**: it caches the answer until the socket stops
 answering (a restarted daemon is asked again). **A `hello` reply wrk can't parse
@@ -377,6 +378,39 @@ can read, and don't overwrite an earlier file of the same name.
 Both replies may carry `env`, merged over wrk's environment. An empty `command`,
 or an error reply, fails that one file with your message.
 
+### `list_prs` — pull requests your sessions opened (`prs` capability)
+
+wrk records the pull requests its own sessions open (a Claude hook watches
+for `gh pr create`) and shows them on the session's sidebar row and in a list
+(`Alt+g`). Sessions that run elsewhere can't reach that hook, so with `prs`
+you report theirs. wrk asks whenever it lists your projects (startup, every
+20 s, after a `create`, and on `r`), and keeps your latest answer in memory:
+
+```json
+{"method":"list_prs"}
+```
+```json
+{"ok":true,"prs":[{"project":"i-0abc","session":"p1/fix","session_live":true,"url":"https://github.com/me/web/pull/42","repo":"me/web","number":42,"title":"Fix the login redirect","opened_at":1764633600,"state":"open","checks":"failing","review":"review_required","checked_at":1764634200}]}
+```
+
+| field | meaning |
+|---|---|
+| `project` | The listed project's `id` (from `list_projects`). |
+| `session` | The session's `id` that opened the PR. |
+| `session_live` | `false` once that session is gone. Keep listing its PRs: the list outlives the session. |
+| `url` | `https://github.com/<owner>/<repo>/pull/<n>`, the PR's identity. |
+| `repo`, `number` | `owner/name` and the PR number. |
+| `title` | Optional, once you know it. |
+| `opened_at` | Unix seconds, when the session opened it. |
+| `state` | `open` / `draft` / `merged` / `closed` / `unknown` (not polled yet). |
+| `checks` | Optional: `pending` / `passing` / `failing`. Leave it out for no checks. |
+| `review` | Optional: `approved` / `changes_requested` / `review_required`. |
+| `checked_at` | Optional, unix seconds of your last status poll. |
+
+Your state is the source of truth: wrk doesn't poll your PRs' status itself,
+so keep it current. Values wrk doesn't know read as `unknown`. A failed
+`list_prs` keeps the last good answer.
+
 ## How wrk drives a plugin
 
 | the user… | wrk sends |
@@ -388,7 +422,7 @@ or an error reply, fails that one file with your message.
 | closes one of your listed tabs (`Alt+w`) | `close` (with `close_listed`, which ends the session); otherwise nothing, and the tab only detaches |
 | lets a pane's process exit | nothing. The tab shows "not running", and the next project open re-attaches it. |
 | restarts wrk | on project open, an `attach` per saved tab with its recorded `session_id`, a **new** `wrk_tab`, and a **new** `wrk_sock` |
-| starts wrk, waits 20 s, presses `r` (with `projects`) | `list_projects` |
+| starts wrk, waits 20 s, presses `r` (with `projects`) | `list_projects`, and `list_prs` with `prs` |
 | opens one of your listed projects, or shows another of its tabs | an agent `attach` for the tab on screen only, and a shell `attach` with that tab's `session_id` while the shell is visible |
 | presses `+` in your group, or `Alt+n` in your project (with `create`) | `create_form`, then `create` with the values |
 | presses `d` on one of your projects or its tabs (with `remove`) | `remove_form`, then `remove` with the values |
@@ -506,7 +540,8 @@ fn handle(request: Request) -> Result<String> {
         | Request::RemoveForm { .. }
         | Request::Remove { .. }
         | Request::Fetch { .. }
-        | Request::Put { .. } => {
+        | Request::Put { .. }
+        | Request::ListPrs => {
             Ok(proto::error_reply("not supported"))
         }
     }
