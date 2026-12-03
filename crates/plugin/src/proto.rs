@@ -36,6 +36,21 @@ pub enum Request {
     Close {
         project: ProjectPayload,
         session_id: String,
+        /// Present (the confirmation form's values, usually empty) only when
+        /// the person confirmed the close in the `close_form`. Absent for a
+        /// plain close: a plugin that asks for confirmation should only do
+        /// anything destructive when this is present. A confirmed close is
+        /// answered with an `ok` envelope; an error is shown to the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        values: Option<BTreeMap<String, String>>,
+    },
+    /// Describe the confirmation for closing listed tab `session_id`
+    /// ([`FormResponse`]): wrk shows it and sends `close` with the values only
+    /// if the person confirms. An error reply refuses the close (the tab
+    /// stays). Only sent with `close_form` (and `close_listed`).
+    CloseForm {
+        project: ProjectPayload,
+        session_id: String,
     },
     /// List the projects the plugin provides itself, for its own group in
     /// wrk's sidebar ([`ProjectsResponse`]). Only sent when the plugin
@@ -190,6 +205,10 @@ pub struct Capabilities {
     /// it, closing a listed tab only detaches its pane and the tab stays.
     /// Enough on its own: it does not need `close` as well.
     pub close_listed: bool,
+    /// `close_form` is supported (with `close_listed`): wrk asks the plugin
+    /// for a confirmation before closing one of its listed tabs, and sends
+    /// `close` with `values` once the person confirms.
+    pub close_form: bool,
     /// Sessions can send files to wrk: the plugin pushes an [`Offer`] line
     /// over `wrk_sock`, wrk asks the person, and `fetch`es each accepted
     /// file. Like `status`, it makes agent `attach`es carry `wrk_sock` and
@@ -568,10 +587,28 @@ mod tests {
         let close = Request::Close {
             project: project(),
             session_id: "s".into(),
+            values: None,
         };
         let json = serde_json::to_string(&close).unwrap();
         assert!(json.contains(r#""method":"close""#), "{json}");
+        // An unconfirmed close carries no `values` at all.
+        assert!(!json.contains("values"), "{json}");
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), close);
+        let confirmed = Request::Close {
+            project: project(),
+            session_id: "s".into(),
+            values: Some(BTreeMap::new()),
+        };
+        let json = serde_json::to_string(&confirmed).unwrap();
+        assert!(json.contains(r#""values":{}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), confirmed);
+        let form = Request::CloseForm {
+            project: project(),
+            session_id: "s".into(),
+        };
+        let json = serde_json::to_string(&form).unwrap();
+        assert!(json.contains(r#""method":"close_form""#), "{json}");
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), form);
     }
 
     #[test]

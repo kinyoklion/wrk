@@ -164,6 +164,7 @@ impl Plugin {
             | Request::CreateForm { .. }
             | Request::Create { .. }
             | Request::RemoveForm { .. }
+            | Request::CloseForm { .. }
             | Request::Remove { .. }
             // Its sessions are local: their files are already here.
             | Request::Fetch { .. }
