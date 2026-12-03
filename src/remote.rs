@@ -52,6 +52,8 @@ pub struct RemoteGroup {
     pub can_remove: bool,
     /// The plugin advertises `close_listed`: closing a tab ends its session.
     pub can_close: bool,
+    /// ... and the plugin confirms it first (`close_form`).
+    pub can_confirm_close: bool,
     /// A listing has arrived at least once.
     pub listed: bool,
 }
@@ -125,6 +127,13 @@ impl Remote {
             .insert((plugin, key.to_string(), session_id.to_string()), now);
     }
 
+    /// A close the plugin refused: stop holding the session out of listings,
+    /// so the next one brings its tab back.
+    pub fn reopen_session(&mut self, plugin: &str, key: &str, session_id: &str) {
+        self.closed
+            .remove(&(plugin.to_string(), key.to_string(), session_id.to_string()));
+    }
+
     /// Fold in a listing (or its failure). Returns the keys of projects that
     /// were listed before and aren't any more.
     pub fn apply(
@@ -172,6 +181,7 @@ impl Remote {
                             can_create: false,
                             can_remove: false,
                             can_close: false,
+                            can_confirm_close: false,
                             listed: false,
                         });
                         self.groups.last_mut().expect("just pushed")
@@ -229,6 +239,7 @@ impl Remote {
                     can_create: listing.can_create,
                     can_remove: listing.can_remove,
                     can_close: listing.can_close,
+                    can_confirm_close: listing.can_confirm_close,
                     listed: true,
                 };
                 match position {
@@ -396,6 +407,7 @@ mod tests {
             can_create: true,
             can_remove: true,
             can_close: true,
+            can_confirm_close: false,
         }))
     }
 

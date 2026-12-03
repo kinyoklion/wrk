@@ -81,6 +81,15 @@ pub enum Job {
     Close {
         project: ProjectPayload,
         session_id: String,
+        /// `Some` when the person confirmed a `close_form`: the values are
+        /// sent with `close`, and the outcome comes back as a
+        /// [`PluginEvent::Closed`]. `None`: a best-effort notice.
+        values: Option<BTreeMap<String, String>>,
+    },
+    /// Fetch the plugin's confirmation for closing listed tab `session_id`.
+    CloseForm {
+        project: ProjectPayload,
+        session_id: String,
     },
     /// List the plugin's own projects for its sidebar group. Launches the
     /// plugin (that's how wrk learns whether it lists any).
@@ -125,6 +134,7 @@ pub enum Job {
 pub enum FormFor {
     Create,
     Remove,
+    Close,
 }
 
 /// A plugin's answer to [`Job::ListProjects`].
@@ -138,6 +148,9 @@ pub struct Listing {
     /// The plugin advertises `close_listed`: closing a listed tab ends its
     /// session (wrk sends `close` and drops the tab) rather than detaching.
     pub can_close: bool,
+    /// The plugin advertises `close_form` too: closing asks it for a
+    /// confirmation first.
+    pub can_confirm_close: bool,
 }
 
 /// The outcome of a [`Job`], for the event loop. Errors are for display (the
@@ -180,6 +193,13 @@ pub enum PluginEvent {
     Removed {
         plugin: String,
         result: Result<RemoveResponse>,
+    },
+    /// A confirmed `close` was answered.
+    Closed {
+        plugin: String,
+        project: String,
+        session_id: String,
+        result: Result<()>,
     },
     /// Each file of an offer, with where it was to go and whether it got there.
     Received {
@@ -432,6 +452,29 @@ impl Worker {
             Job::Close {
                 project,
                 session_id,
+                values: Some(values),
+            } => {
+                let project_name = project.name.clone();
+                let asked = session_id.clone();
+                let result = self.connect(true).and_then(|conn| {
+                    let request = Request::Close {
+                        project,
+                        session_id,
+                        values: Some(values),
+                    };
+                    client::call::<IgnoredAny>(&conn.socket, &request, conn.timeout).map(|_| ())
+                });
+                PluginEvent::Closed {
+                    plugin,
+                    project: project_name,
+                    session_id: asked,
+                    result,
+                }
+            }
+            Job::Close {
+                project,
+                session_id,
+                values: None,
             } => {
                 if let Ok(conn) = self.connect(false)
                     && (conn.caps.close || conn.caps.close_listed)
@@ -439,10 +482,31 @@ impl Worker {
                     let request = Request::Close {
                         project,
                         session_id,
+                        values: None,
                     };
                     let _ = client::call::<IgnoredAny>(&conn.socket, &request, conn.timeout);
                 }
                 return None;
+            }
+            Job::CloseForm {
+                project,
+                session_id,
+            } => {
+                let result = self.connect(true).and_then(|conn| {
+                    if !conn.caps.close_form {
+                        return Err(anyhow!("it can't confirm closing a session"));
+                    }
+                    let request = Request::CloseForm {
+                        project,
+                        session_id,
+                    };
+                    client::call(&conn.socket, &request, conn.timeout)
+                });
+                PluginEvent::Form {
+                    plugin,
+                    purpose: FormFor::Close,
+                    result,
+                }
             }
             Job::ListProjects => {
                 let result = self.connect(true).and_then(|conn| {
@@ -456,6 +520,7 @@ impl Worker {
                         can_create: conn.caps.create,
                         can_remove: conn.caps.remove,
                         can_close: conn.caps.close_listed,
+                        can_confirm_close: conn.caps.close_listed && conn.caps.close_form,
                     }))
                 });
                 PluginEvent::Projects { plugin, result }
@@ -776,11 +841,17 @@ pub(crate) mod tests {
                         status: None,
                     }],
                 }),
-                Request::Close { session_id, .. } => {
-                    if let Some(closed) = &closed {
-                        let _ = closed.send(session_id);
+                Request::Close {
+                    session_id, values, ..
+                } => {
+                    if values.is_some() && session_id == "stuck" {
+                        Ok(proto::error_reply("it has uncommitted changes"))
+                    } else {
+                        if let Some(closed) = &closed {
+                            let _ = closed.send(session_id);
+                        }
+                        proto::ok_reply(&serde_json::json!({}))
                     }
-                    proto::ok_reply(&serde_json::json!({}))
                 }
                 Request::ListProjects => proto::ok_reply(&ProjectsResponse {
                     group: Some("fakes".into()),
@@ -807,6 +878,13 @@ pub(crate) mod tests {
                         message: None,
                     }),
                     None => Ok(proto::error_reply("name is required")),
+                },
+                Request::CloseForm { session_id, .. } => match session_id.as_str() {
+                    "main" => Ok(proto::error_reply("the main session can't be closed")),
+                    _ => proto::ok_reply(&FormResponse {
+                        title: format!("Close {session_id}?"),
+                        ..Default::default()
+                    }),
                 },
                 Request::RemoveForm { session_id, .. } => proto::ok_reply(&FormResponse {
                     title: format!("Remove {}", session_id.as_deref().unwrap_or("box-1")),
@@ -897,6 +975,7 @@ pub(crate) mod tests {
             create: true,
             remove: true,
             close_listed: true,
+            close_form: true,
             fetch: true,
             put: true,
             prs: true,
@@ -1357,6 +1436,7 @@ pub(crate) mod tests {
         let script = format!("touch '{}'", marker.display());
         let mut host = host(dir.path(), config(Some(sh(&script)), None));
         let job = Job::Close {
+            values: None,
             project: project(),
             session_id: "s1".into(),
         };
@@ -1384,6 +1464,7 @@ pub(crate) mod tests {
             );
             let mut host = host(dir.path(), config(None, Some(&socket)));
             let job = Job::Close {
+                values: None,
                 project: project(),
                 session_id: "s1".into(),
             };
@@ -1394,6 +1475,62 @@ pub(crate) mod tests {
                 delivered.then_some("s1"),
                 "close={close} close_listed={close_listed}"
             );
+        }
+    }
+
+    #[test]
+    fn closing_can_be_confirmed_and_reports_its_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("fake.sock");
+        let closed = spawn_fake_closes(
+            &socket,
+            Capabilities {
+                close_listed: true,
+                close_form: true,
+                ..Default::default()
+            },
+        );
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        let form = |id: &str| Job::CloseForm {
+            project: project(),
+            session_id: id.into(),
+        };
+        match host.worker("p").run(form("wt")) {
+            Some(PluginEvent::Form {
+                purpose, result, ..
+            }) => {
+                assert_eq!(purpose, FormFor::Close);
+                assert_eq!(result.unwrap().title, "Close wt?");
+            }
+            other => panic!("{other:?}"),
+        }
+        match host.worker("p").run(form("main")) {
+            Some(PluginEvent::Form { result, .. }) => {
+                assert!(result.unwrap_err().to_string().contains("main session"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let confirmed = |id: &str| Job::Close {
+            project: project(),
+            session_id: id.into(),
+            values: Some(BTreeMap::new()),
+        };
+        match host.worker("p").run(confirmed("wt")) {
+            Some(PluginEvent::Closed { result, .. }) => assert!(result.is_ok()),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            closed
+                .recv_timeout(Duration::from_millis(500))
+                .ok()
+                .as_deref(),
+            Some("wt")
+        );
+        match host.worker("p").run(confirmed("stuck")) {
+            Some(PluginEvent::Closed { result, .. }) => {
+                assert!(result.unwrap_err().to_string().contains("uncommitted"));
+            }
+            other => panic!("{other:?}"),
         }
     }
 

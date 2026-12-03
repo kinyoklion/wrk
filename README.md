@@ -617,10 +617,11 @@ is one line of JSON in, one line out, then the connection closes. Methods:
 
 | method          | request fields                                                                  | reply |
 |-----------------|---------------------------------------------------------------------------------|-------|
-| `hello`         | —                                                                               | `{name, version, capabilities:{list,shell,status,close,projects,create,remove,close_listed,fetch,put}}` |
+| `hello`         | —                                                                               | `{name, version, capabilities:{list,shell,status,close,projects,create,remove,close_listed,close_form,fetch,put}}` |
 | `list_sessions` | `project`                                                                       | `{sessions:[{id, name?, state?}]}` (needs `list` cap) |
 | `attach`        | `project, session_id?, kind:"agent"\|"shell", fresh, name, wrk_sock?, wrk_tab?` | `{command:[…], env?:{…}, cwd?, session_id?}` |
-| `close`         | `project, session_id`                                                           | ignored (needs `close`, or `close_listed` for a listed tab; best-effort) |
+| `close`         | `project, session_id`                                                           | ignored (needs `close`, or `close_listed` for a listed tab; best-effort), except a confirmed one (`values` present), whose error is shown |
+| `close_form`    | `project, session_id`                                                           | a form, as `remove_form`'s; Enter then sends `close` with `values` (needs `close_form` and `close_listed`) |
 | `list_projects` | —                                                                               | `{group?, projects:[{id, name, state?, config?, sessions:[{id, name?, status?}]}]}` (needs `projects` cap) |
 | `create_form`   | `project?`                                                                      | `{title, description?, fields:[{id, label, kind:"text"\|"select", options?, default?, required?, show_if?}], submit?}` (needs `create` cap) |
 | `create`        | `project?, values:{field id: value}`                                            | `{project?, session?, message?}` (needs `create` cap) |

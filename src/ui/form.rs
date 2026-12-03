@@ -227,6 +227,15 @@ impl PluginFormModal {
         }
     }
 
+    /// A confirmation for closing listed tab `session_id` of project `context`.
+    pub fn closing(plugin: String, heading: String, context: String, session_id: String) -> Self {
+        Self {
+            purpose: FormFor::Close,
+            session_id: Some(session_id),
+            ..Self::loading(plugin, heading, Some(context))
+        }
+    }
+
     /// The description, wrapped to `width`.
     fn description_lines(&self, width: usize) -> Vec<String> {
         let Some(text) = self.form.as_ref().and_then(|f| f.description.as_deref()) else {
@@ -391,6 +400,7 @@ impl PluginFormModal {
             .unwrap_or_else(|| match self.purpose {
                 FormFor::Create => "create".into(),
                 FormFor::Remove => "remove".into(),
+                FormFor::Close => "close".into(),
             })
             .to_lowercase();
         let (footer, style) = match (&self.error, self.submitting) {

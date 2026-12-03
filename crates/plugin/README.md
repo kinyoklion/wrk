@@ -117,6 +117,7 @@ capabilities you advertise in `hello`.
 | `create` | offers a creation form in your group (`create_form`, then `create`) | your group offers no way to create |
 | `remove` | lets `d` remove one of your listed projects or sessions, with a form you describe (`remove_form`, then `remove`) | `d` on them says to remove them in your plugin |
 | `close_listed` | closing one of your listed tabs (`Alt+w`) sends `close` and drops the tab: you end the session | closing a listed tab only detaches its pane, and the tab stays |
+| `close_form` | with `close_listed`: closing one of your listed tabs first asks you for a confirmation (`close_form`), and sends `close` with `values` only if the user confirms | `close` goes straight out, with no `values` |
 | `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does), takes the file offers you push there, and sends `fetch` for each file the user accepts | your sessions can't send files to wrk |
 | `put` | lets the user send local files into one of your panes' sessions (by dropping them on the pane, or `Alt+p`), with a `put` per file | files dropped on your panes are pasted as text |
 | `prs` | sends `list_prs` alongside `list_projects`, and shows the pull requests your sessions opened in the sidebar and its pull request list (`Alt+g`) | only PRs opened by local sessions are shown |
@@ -207,7 +208,8 @@ session".
 {"method":"close","project":{"name":"svc","path":"/home/me/svc"},"session_id":"s-41"}
 ```
 
-Reply `{"ok":true}`; the body is ignored. This is a best-effort notice: it is
+Reply `{"ok":true}`; the body is ignored (except for a confirmed close, see
+`close_form`). This is a best-effort notice: it is
 sent only if your daemon is running (wrk never launches a plugin just to
 deliver it), and failures are dropped. wrk also sends it when a tab is closed
 while its `attach` is still in flight, for the session that `attach` returned,
@@ -222,6 +224,37 @@ the tab at once and expects later listings to leave the session out. A
 listing that still has it within a minute (one already in flight as the tab
 closed, say) doesn't bring the tab back; after that, a session you still list
 is shown again. `close_listed` is enough on its own; it doesn't need `close`.
+
+### `close_form` — confirming a close (`close_form` capability, with `close_listed`)
+
+Ending a session can be something that can't be undone (a plugin whose tabs are
+git worktrees deletes the worktree and its branch). With `close_form`, `Alt+w`
+on one of your listed tabs asks you first:
+
+```json
+{"method":"close_form","project":{"name":"boxes/i-0abc","path":"/home/me"},"session_id":"p1/fix"}
+```
+```json
+{"ok":true,"title":"Close fix","submit":"Close",
+ "description":"Deletes the worktree, its uncommitted changes and the branch fix."}
+```
+
+The reply is a form, as `remove_form`'s; usually it has no fields, so Enter
+confirms. On Enter wrk drops the tab, holds the session out of listings, and
+sends `close` **with `values`** (the visible fields' values; `{}` for a
+confirmation with none):
+
+```json
+{"method":"close","project":{"name":"boxes/i-0abc","path":"/home/me"},"session_id":"p1/fix","values":{}}
+```
+
+`values` is present only for a confirmed close, so do anything destructive only
+when it is there: an older wrk, or a close without the capability, sends a plain
+`close`. Unlike a plain `close`, a confirmed one is answered: an `{"ok":false,
+"error":…}` reply is shown in the status bar and the session is listed (and its
+tab shown) again. Esc leaves the tab as it was and sends nothing. If
+`close_form` itself answers with an error (a session that can't be ended), wrk
+shows it in the status bar and keeps the tab.
 
 ### `list_projects` — projects you list yourself (`projects` capability)
 
@@ -419,7 +452,7 @@ so keep it current. Values wrk doesn't know read as `unknown`. A failed
 | opens an empty project for the first time | one agent `attach` with no `session_id` and `fresh: false` |
 | presses `Alt+n` (new tab) | `list_sessions` (with `list`), then the `attach` for the choice |
 | closes a tab (`Alt+w`) | `close` (with `close`) |
-| closes one of your listed tabs (`Alt+w`) | `close` (with `close_listed`, which ends the session); otherwise nothing, and the tab only detaches |
+| closes one of your listed tabs (`Alt+w`) | `close_form` first (with `close_form`), then `close` (with `close_listed`, which ends the session; with `values` if confirmed); otherwise nothing, and the tab only detaches |
 | lets a pane's process exit | nothing. The tab shows "not running", and the next project open re-attaches it. |
 | restarts wrk | on project open, an `attach` per saved tab with its recorded `session_id`, a **new** `wrk_tab`, and a **new** `wrk_sock` |
 | starts wrk, waits 20 s, presses `r` (with `projects`) | `list_projects`, and `list_prs` with `prs` |
@@ -538,6 +571,7 @@ fn handle(request: Request) -> Result<String> {
         | Request::CreateForm { .. }
         | Request::Create { .. }
         | Request::RemoveForm { .. }
+        | Request::CloseForm { .. }
         | Request::Remove { .. }
         | Request::Fetch { .. }
         | Request::Put { .. }

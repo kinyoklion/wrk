@@ -567,7 +567,7 @@ fn cmd_add(path: &Path, name: Option<String>) -> Result<()> {
         .canonicalize()
         .with_context(|| format!("resolving path {}", path.display()))?;
     if !abs.is_dir() {
-        return Err(anyhow!("{} is not a directory", abs.display()));
+        return Err(anyhow::anyhow!("{} is not a directory", abs.display()));
     }
     let resolved_name = match name {
         Some(n) => n,
@@ -1553,8 +1553,103 @@ impl App {
         }
         match result {
             Ok(form) => m.set_form(form),
+            // A refused close (a session that can't be ended) isn't a form
+            // to fix: say why and keep the tab.
+            Err(e) if purpose == plugin::FormFor::Close => {
+                self.modal = None;
+                push_error(&mut self.error, format!("plugin '{plugin}': {e:#}"));
+            }
             Err(e) => m.error = Some(format!("couldn't load the form: {e:#}")),
         }
+    }
+
+    /// A confirmed `close` was answered. On success the tab is already gone;
+    /// on an error say why and let the next listing bring the tab back.
+    fn finish_plugin_close(
+        &mut self,
+        plugin: &str,
+        project: &str,
+        session_id: &str,
+        result: Result<()>,
+    ) {
+        if let Err(e) = result {
+            self.remote.reopen_session(plugin, project, session_id);
+            self.remote.refresh_soon(plugin);
+            push_error(&mut self.error, format!("plugin '{plugin}': {e:#}"));
+        }
+    }
+
+    /// Alt+w on a listed tab of a plugin that confirms closes: ask it what to
+    /// say, then close the tab if the person agrees.
+    fn confirm_listed_close(&mut self, project_name: &str, plugin: &str, session_id: String) {
+        let Some(project) = self.project(project_name) else {
+            return;
+        };
+        let payload = plugin::payload(project);
+        let heading = self
+            .remote
+            .group(plugin)
+            .map_or_else(|| plugin.to_string(), |g| g.label.clone());
+        self.modal = Some(ModalState::PluginForm(PluginFormModal::closing(
+            plugin.to_string(),
+            heading,
+            project_name.to_string(),
+            session_id.clone(),
+        )));
+        self.plugins.submit(
+            plugin,
+            plugin::Job::CloseForm {
+                project: payload,
+                session_id,
+            },
+        );
+    }
+
+    /// End listed tab `session_id` of `project_name`: drop it, hold its
+    /// session out of listings, and tell the plugin. `values` is `Some` when
+    /// the person confirmed it, which makes the plugin's answer reported.
+    fn close_listed_tab(
+        &mut self,
+        project_name: &str,
+        session_id: &str,
+        values: Option<BTreeMap<String, String>>,
+    ) {
+        let Some(plugin) = self
+            .project(project_name)
+            .and_then(|p| p.remote.as_ref())
+            .map(|m| m.plugin.clone())
+        else {
+            return;
+        };
+        let Some(session) = self.sessions.get_mut(project_name) else {
+            return;
+        };
+        let Some(index) = session.tabs.iter().position(|t| {
+            t.as_claude()
+                .is_some_and(|c| c.session_id.as_deref() == Some(session_id))
+        }) else {
+            return;
+        };
+        let name = session.tabs[index].as_claude().map(|c| c.name.clone());
+        session.tabs.remove(index);
+        if session.active_tab > index || session.active_tab >= session.tabs.len() {
+            session.active_tab = session.active_tab.saturating_sub(1);
+        }
+        self.remote
+            .close_session(project_name, session_id, Instant::now());
+        if let Some(project) = self.project(project_name) {
+            let job = plugin::Job::Close {
+                project: plugin::payload(project),
+                session_id: session_id.to_string(),
+                values,
+            };
+            self.plugins.submit(&plugin, job);
+        }
+        self.remote.refresh_soon(&plugin);
+        self.info = Some(format!(
+            "closed '{}'; its session is ending",
+            name.unwrap_or_default()
+        ));
     }
 
     /// A `create` finished: close its form (or say why it failed in it), list
@@ -1937,6 +2032,12 @@ impl App {
             plugin::PluginEvent::Removed { plugin, result } => {
                 self.finish_plugin_remove(&plugin, result);
             }
+            plugin::PluginEvent::Closed {
+                plugin,
+                project,
+                session_id,
+                result,
+            } => self.finish_plugin_close(&plugin, &project, &session_id, result),
             plugin::PluginEvent::Created {
                 plugin,
                 result,
@@ -1986,6 +2087,7 @@ impl App {
                 let job = plugin::Job::Close {
                     project: plugin::payload(&project),
                     session_id,
+                    values: None,
                 };
                 self.plugins.submit(plugin, job);
             }
@@ -2112,7 +2214,7 @@ impl App {
             .ok_or_else(|| anyhow!("no active project — open one first"))?;
         let trimmed = input.trim();
         if trimmed.is_empty() {
-            return Err(anyhow!("enter a file path"));
+            return Err(anyhow::anyhow!("enter a file path"));
         }
         let raw = expand_tilde(trimmed);
         let joined = if raw.is_absolute() {
@@ -2422,6 +2524,20 @@ impl App {
             .as_deref()
             .and_then(|plugin| self.remote.group(plugin))
             .is_some_and(|g| g.can_close);
+        let confirms = listed_by
+            .as_deref()
+            .and_then(|plugin| self.remote.group(plugin))
+            .is_some_and(|g| g.can_confirm_close);
+        if let Some(plugin) = &listed_by
+            && ends_session
+            && confirms
+            && let Some(Tab::Claude(tab)) =
+                self.sessions.get(&project_name).and_then(|s| s.current())
+            && let Some(id) = tab.session_id.clone()
+        {
+            self.confirm_listed_close(&project_name, plugin, id);
+            return;
+        }
         let Some(session) = self.sessions.get_mut(&project_name) else {
             return;
         };
@@ -2493,6 +2609,7 @@ impl App {
         let job = plugin::Job::Close {
             project: plugin::payload(project),
             session_id,
+            values: None,
         };
         self.plugins.submit(&plugin, job);
     }
@@ -4079,7 +4196,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                 let result = (|| -> Result<()> {
                     let abs = path.canonicalize()?;
                     if !abs.is_dir() {
-                        return Err(anyhow!("{} is not a directory", abs.display()));
+                        return Err(anyhow::anyhow!("{} is not a directory", abs.display()));
                     }
                     let name = if name_input.is_empty() {
                         abs.file_name()
@@ -4336,6 +4453,15 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }),
             // Its project left the listing while the form was open.
             (plugin::FormFor::Remove, None) => None,
+            (plugin::FormFor::Close, _) => {
+                // Confirmed: the tab goes now, and `close` carries the values.
+                app.modal = None;
+                if let (Some(key), Some(id)) = (sent.context.as_deref(), sent.session_id.as_deref())
+                {
+                    app.close_listed_tab(key, id, Some(sent.values));
+                }
+                None
+            }
         };
         match job {
             Some(job) => app.plugins.submit(&sent.plugin, job),
@@ -5770,6 +5896,7 @@ mod tests {
             can_create: true,
             can_remove: true,
             can_close,
+            can_confirm_close: false,
         };
         app.apply_listing("boxes", Ok(Some(listing)), Rect::new(0, 0, 120, 40));
     }
@@ -5873,6 +6000,7 @@ mod tests {
                 can_create: true,
                 can_remove: false,
                 can_close: false,
+                can_confirm_close: false,
             })),
             Rect::new(0, 0, 120, 40),
         );
@@ -5917,6 +6045,46 @@ mod tests {
         assert_eq!(app.sessions["boxes/i-1"].active_tab, 0);
         app.close_active_tab(); // nothing left: a no-op
         app.refresh_sidebar();
+    }
+
+    #[test]
+    fn a_plugin_can_confirm_closing_a_listed_tab() {
+        let mut app = empty_app();
+        listed_with(&mut app, &["web/main", "web/fix"], true);
+        app.remote.groups[0].can_confirm_close = true;
+        app.open_project("boxes/i-1", Some(1), Rect::new(0, 0, 120, 40));
+        // Alt+w asks first: the tab stays while the form loads.
+        app.close_active_tab();
+        assert_eq!(tab_names(&app, "boxes/i-1"), ["web-main", "web-fix"]);
+        let Some(ModalState::PluginForm(m)) = app.modal.as_ref() else {
+            panic!("a confirmation opens");
+        };
+        assert_eq!(m.purpose, plugin::FormFor::Close);
+        assert_eq!(m.session_id.as_deref(), Some("web/fix"));
+        // The plugin refuses (the main worktree): the status bar says why,
+        // and the tab stays.
+        app.show_plugin_form(
+            "boxes",
+            plugin::FormFor::Close,
+            Err(anyhow::anyhow!("it's the main one")),
+        );
+        assert!(app.modal.is_none());
+        assert!(app.error.as_deref().unwrap().contains("it's the main one"));
+        assert_eq!(tab_names(&app, "boxes/i-1"), ["web-main", "web-fix"]);
+        // Confirmed: the tab goes. If the plugin then refuses, the session is
+        // listed again and the error shown.
+        app.error = None;
+        app.close_listed_tab("boxes/i-1", "web/fix", Some(BTreeMap::new()));
+        assert_eq!(tab_names(&app, "boxes/i-1"), ["web-main"]);
+        app.finish_plugin_close(
+            "boxes",
+            "boxes/i-1",
+            "web/fix",
+            Err(anyhow::anyhow!("dirty")),
+        );
+        assert!(app.error.as_deref().unwrap().contains("dirty"));
+        listed_with(&mut app, &["web/main", "web/fix"], true);
+        assert_eq!(tab_names(&app, "boxes/i-1"), ["web-main", "web-fix"]);
     }
 
     #[test]
