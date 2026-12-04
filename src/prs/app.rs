@@ -221,7 +221,7 @@ impl App {
                 self.remote.refresh_all();
                 self.info = Some("refreshing pull requests…".into());
             }
-            KeyCode::Char('o') => {
+            KeyCode::Enter | KeyCode::Char('o') => {
                 if let Some(url) = m.selected_row().map(|r| r.row.pr.url.clone()) {
                     crate::open_url(&url);
                 }
@@ -232,7 +232,7 @@ impl App {
                     self.info = Some(format!("copied {url}"));
                 }
             }
-            KeyCode::Enter => {
+            KeyCode::Char('s') => {
                 if let Some(row) = m.selected_row().map(|r| r.row.clone()) {
                     self.modal = None;
                     self.focus_pr_session(&row, body);
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_shows_every_pr_and_enter_shows_its_session() {
+    fn the_list_shows_every_pr_and_s_shows_its_session() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = open_app(dir.path());
         let side = app.sessions["p"]
@@ -395,12 +395,9 @@ mod tests {
             crate::api::tests::BODY,
         );
 
-        // Enter on the side tab's PR shows that tab.
+        // `s` on the side tab's PR shows that tab.
         app.active_project_name = None;
-        app.pr_list_key(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            crate::api::tests::BODY,
-        );
+        app.pr_list_key(key('s'), crate::api::tests::BODY);
         assert!(app.modal.is_none());
         assert_eq!(app.active_project_name.as_deref(), Some("p"));
         let shown = app.sessions["p"].active_claude_tab().unwrap();
