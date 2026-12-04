@@ -372,7 +372,13 @@ pub fn install_hooks() -> Result<PathBuf> {
 /// Split out from [`install_hooks`] so tests can drive it against a temp file.
 fn install_hooks_at(path: &Path) -> Result<()> {
     let mut settings = read_settings(path)?;
+    merge_hooks(&mut settings, path)?;
+    write_settings(path, &settings)
+}
 
+/// Add or refresh wrk's hook entries in a parsed `settings.json`. Pure (no I/O)
+/// so [`claude_hooks_outdated`] can compare the result against what's on disk.
+fn merge_hooks(settings: &mut Value, path: &Path) -> Result<()> {
     if !settings.is_object() {
         return Err(anyhow!("{} top-level is not a JSON object", path.display()));
     }
@@ -427,8 +433,7 @@ fn install_hooks_at(path: &Path) -> Result<()> {
             }));
         }
     }
-
-    write_settings(path, &settings)
+    Ok(())
 }
 
 pub fn uninstall_hooks() -> Result<(PathBuf, usize)> {
@@ -597,13 +602,24 @@ pub fn install_kimi_hooks() -> Result<PathBuf> {
 /// other table and all comments. Our previous entries (matched by command marker)
 /// are dropped and rewritten so re-running refreshes commands without duplicating.
 fn install_kimi_hooks_at(path: &Path) -> Result<()> {
-    use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
-
     let text = if path.exists() {
         fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?
     } else {
         String::new()
     };
+    let out = render_kimi_hooks(&text, path)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    fs::write(path, out).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// The Kimi `config.toml` text with wrk's `[[hooks]]` merged into `text`. Pure,
+/// shared by the installer and [`kimi_hooks_outdated`].
+fn render_kimi_hooks(text: &str, path: &Path) -> Result<String> {
+    use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+
     let mut doc: DocumentMut = text
         .parse()
         .with_context(|| format!("parsing {}", path.display()))?;
@@ -632,12 +648,7 @@ fn install_kimi_hooks_at(path: &Path) -> Result<()> {
         t["command"] = value(kimi_hook_command(spec.kind));
         hooks.push(t);
     }
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    fs::write(path, doc.to_string()).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    Ok(doc.to_string())
 }
 
 pub fn uninstall_kimi_hooks() -> Result<(PathBuf, usize)> {
@@ -787,6 +798,55 @@ pub fn uninstall_kimi_skills() -> Result<Vec<PathBuf>> {
     uninstall_skills_in(&kimi_dir()?)
 }
 
+// -----------------------------------------------------------------------------
+// Launch-time staleness check
+// -----------------------------------------------------------------------------
+
+/// Whether the skills under `base_dir` differ from `specs` (missing or edited
+/// content). A skill the user replaced with their own is also reported, since
+/// `install-hooks` would overwrite it.
+fn skills_outdated(base_dir: &Path, specs: &[(&'static str, String)]) -> bool {
+    specs.iter().any(|(name, markdown)| {
+        fs::read_to_string(base_dir.join("skills").join(name).join("SKILL.md"))
+            .map(|on_disk| on_disk != *markdown)
+            .unwrap_or(true)
+    })
+}
+
+fn claude_hooks_outdated_at(settings_file: &Path, dir: &Path) -> Result<bool> {
+    let current = read_settings(settings_file)?;
+    let mut merged = current.clone();
+    merge_hooks(&mut merged, settings_file)?;
+    Ok(merged != current || skills_outdated(dir, &skill_specs()))
+}
+
+fn kimi_hooks_outdated_at(config: &Path, dir: &Path) -> Result<bool> {
+    let text = if config.exists() {
+        fs::read_to_string(config).with_context(|| format!("reading {}", config.display()))?
+    } else {
+        String::new()
+    };
+    Ok(render_kimi_hooks(&text, config)? != text || skills_outdated(dir, &kimi_skill_specs()))
+}
+
+/// Whether `wrk install-hooks` would change the Claude hooks or skills — i.e.
+/// they're missing or older than this build's. Unreadable config counts as
+/// "not outdated" so a broken settings file never nags on every launch.
+pub fn claude_hooks_outdated() -> bool {
+    let (Ok(file), Ok(dir)) = (settings_path(), claude_dir()) else {
+        return false;
+    };
+    claude_hooks_outdated_at(&file, &dir).unwrap_or(false)
+}
+
+/// Same as [`claude_hooks_outdated`] for the Kimi harness.
+pub fn kimi_hooks_outdated() -> bool {
+    let (Ok(file), Ok(dir)) = (kimi_config_path(), kimi_dir()) else {
+        return false;
+    };
+    kimi_hooks_outdated_at(&file, &dir).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +915,37 @@ mod tests {
             r#"printf 'Stop' > "$WRK_STATUS_FILE"; true"#
         ));
         assert!(!command_is_ours("notify-send done"));
+    }
+
+    #[test]
+    fn claude_outdated_until_installed_then_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        assert!(claude_hooks_outdated_at(&file, dir.path()).unwrap());
+        install_hooks_at(&file).unwrap();
+        write_skills_in(dir.path(), &skill_specs()).unwrap();
+        assert!(!claude_hooks_outdated_at(&file, dir.path()).unwrap());
+        // A stale command (older build) is outdated again.
+        let text = fs::read_to_string(&file)
+            .unwrap()
+            .replace(">/dev/null", ">/tmp/x");
+        fs::write(&file, text).unwrap();
+        assert!(claude_hooks_outdated_at(&file, dir.path()).unwrap());
+        install_hooks_at(&file).unwrap();
+        assert!(!claude_hooks_outdated_at(&file, dir.path()).unwrap());
+        // An edited skill is outdated too.
+        fs::write(dir.path().join("skills/wrk-view/SKILL.md"), "old").unwrap();
+        assert!(claude_hooks_outdated_at(&file, dir.path()).unwrap());
+    }
+
+    #[test]
+    fn kimi_outdated_until_installed_then_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        assert!(kimi_hooks_outdated_at(&file, dir.path()).unwrap());
+        install_kimi_hooks_at(&file).unwrap();
+        write_skills_in(dir.path(), &kimi_skill_specs()).unwrap();
+        assert!(!kimi_hooks_outdated_at(&file, dir.path()).unwrap());
     }
 
     #[test]
