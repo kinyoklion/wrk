@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.19](https://github.com/kinyoklion/wrk/compare/wrk-v0.1.18...wrk-v0.1.19) (2026-12-04)
+
+### Features
+
+* **prs:** Enter opens the PR in the browser, s shows its session (#132) ([#132](https://github.com/kinyoklion/wrk/issues/132)) ([#131](https://github.com/kinyoklion/wrk/issues/131))
+* offer to install new agent hooks on launch (#130) ([#130](https://github.com/kinyoklion/wrk/issues/130))
+* **plugins:** let plugins confirm closing a listed tab (#129) ([#129](https://github.com/kinyoklion/wrk/issues/129))
+* **prs:** track the pull requests sessions open (#126) ([#126](https://github.com/kinyoklion/wrk/issues/126))
+
 ## [0.1.18](https://github.com/kinyoklion/wrk/compare/wrk-v0.1.17...wrk-v0.1.18) (2026-12-01)
 
 ### Features
