@@ -419,6 +419,11 @@ claude_command = ["steam-run", "claude"]
 # false to quit immediately.
 # confirm_quit = true
 
+# On launch, offer to install wrk's agent hooks and skills when they're missing
+# or out of date (e.g. after upgrading wrk). Defaults to true; set false to
+# never be asked. `wrk install-hooks` still installs them on demand.
+# offer_hook_install = true
+
 # Optional theme overrides. Each value accepts a hex color (#rrggbb or
 # #rgb) or one of the standard ratatui color names (case-insensitive:
 # black, red, green, yellow, blue, magenta, cyan, white, gray, darkgray,

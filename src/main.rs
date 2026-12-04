@@ -264,10 +264,14 @@ fn viewer_binary() -> PathBuf {
 }
 
 fn cmd_install_hooks() -> Result<()> {
-    // Install hooks + skills for every enabled harness (Claude by default; Kimi
-    // when opted in via `[harness.kimi] enabled = true`). Settings that fail to
-    // load fall back to defaults so `install-hooks` still works out of the box.
-    let settings = settings::load().unwrap_or_default();
+    // Settings that fail to load fall back to defaults so `install-hooks` still
+    // works out of the box.
+    install_hooks_for(&settings::load().unwrap_or_default())
+}
+
+/// Install hooks + skills for every enabled harness (Claude by default; Kimi
+/// when opted in via `[harness.kimi] enabled = true`).
+fn install_hooks_for(settings: &Settings) -> Result<()> {
     for harness in settings.enabled_harnesses() {
         match harness {
             HarnessKind::Claude => {
@@ -3056,12 +3060,54 @@ fn write_to_host(seq: &str) {
     let _ = stdout.flush();
 }
 
+/// Whether `install-hooks` would change anything for an enabled harness.
+fn hooks_outdated(settings: &Settings) -> bool {
+    settings.enabled_harnesses().into_iter().any(|h| match h {
+        HarnessKind::Claude => status::claude_hooks_outdated(),
+        HarnessKind::Kimi => status::kimi_hooks_outdated(),
+    })
+}
+
+/// Launch-time offer to install new or updated hooks. Runs on the plain
+/// terminal before the TUI starts, so the answer is a line on stdin and the app
+/// then comes up as normal. Skipped when disabled (`offer_hook_install = false`)
+/// or when stdin/stdout aren't a terminal. Enter or `y` installs; anything else
+/// skips (and it asks again next launch).
+fn offer_hook_install(settings: &Settings) {
+    use std::io::{IsTerminal, Write};
+    if !settings.offer_hook_install
+        || !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+        || !hooks_outdated(settings)
+    {
+        return;
+    }
+    print!(
+        "wrk: new or updated agent hooks are available (status tracking, skills).\n\
+         Install them now? [Y/n] (disable with `offer_hook_install = false` in settings.toml) "
+    );
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer).is_err() {
+        return;
+    }
+    if matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ) {
+        if let Err(e) = install_hooks_for(settings) {
+            eprintln!("warning: could not install hooks: {e}");
+        }
+    }
+}
+
 fn run_tui() -> Result<()> {
     let store = store::load()?;
     let settings = settings::load().unwrap_or_else(|e| {
         eprintln!("warning: failed to load settings.toml: {e}; using defaults");
         Settings::default()
     });
+    offer_hook_install(&settings);
     let mut app = App::new(store, settings);
 
     // Reclaim runtime artifacts leaked by instances that exited uncleanly

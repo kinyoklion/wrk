@@ -48,6 +48,12 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub confirm_quit: bool,
 
+    /// On launch, offer to install wrk's agent hooks and skills when they're
+    /// missing or older than this build's. Default `true`; set to `false` to
+    /// never ask (`wrk install-hooks` still works).
+    #[serde(default = "default_true")]
+    pub offer_hook_install: bool,
+
     /// Which harness new tabs use by default. `claude` unless overridden.
     #[serde(default)]
     pub default_harness: HarnessKind,
@@ -173,6 +179,7 @@ impl Default for Settings {
             markdown: MarkdownConfig::default(),
             keys: KeyConfig::default(),
             confirm_quit: true,
+            offer_hook_install: true,
             default_harness: HarnessKind::default(),
             harness: HarnessTable::default(),
             plugin: BTreeMap::new(),
