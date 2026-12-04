@@ -184,7 +184,7 @@ impl PrListModal {
         let footer = if self.filtering {
             "type to filter   Enter: done   Esc: clear"
         } else {
-            "Enter: show session   o: open   y: copy url   r: refresh   m: merged/closed   /: filter   Esc: close"
+            "Enter: open in browser   s: show session   y: copy url   r: refresh   m: merged/closed   /: filter   Esc: close"
         };
         Paragraph::new(truncate_to_width(footer, width))
             .style(Style::default().fg(theme.hint))

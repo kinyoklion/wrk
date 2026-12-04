@@ -116,9 +116,9 @@ kept in step with `proto`.
   closed. Persisted (dimmed) sessions show it too.
 - **List (`Alt+g`, `GlobalAction::PullRequests`):** a modal over every PR,
   newest first, with columns for state, checks, review, `repo#n`, title, and
-  project / session. Keys: `Enter` focuses the session (`focus_target`; for
-  a closed session, opens its project), `o` opens the URL (the same way
-  `Alt+u` does), `y` copies it (OSC 52), `r` refreshes, `m` hides or shows
+  project / session. Keys: `Enter` (or `o`) opens the URL (the same way
+  `Alt+u` does), `s` focuses the session (`focus_target`; for a closed
+  session, opens its project), `y` copies it (OSC 52), `r` refreshes, `m` hides or shows
   merged and closed PRs (hidden by default after 7 days), `/` filters.
 - **Configuration:** `[prs] enabled` (default true), `poll` (default 5m) and
   `keep` (default 90d; see Retention).

@@ -554,8 +554,8 @@ as recorded and the list shows why. Only github.com is recognized.
 | Key | Action |
 |---|---|
 | `↑` / `↓` (or `j` / `k`) | move |
-| `Enter` | show the session that opened it (its project, if the session has closed) |
-| `o` | open the PR in the browser (`xdg-open`) |
+| `Enter` (or `o`) | open the PR in the browser (`xdg-open`) |
+| `s` | show the session that opened it (its project, if the session has closed) |
 | `y` | copy its URL (OSC 52) |
 | `r` | poll every open PR now |
 | `m` | show merged and closed PRs that finished more than a week ago (hidden by default) |
