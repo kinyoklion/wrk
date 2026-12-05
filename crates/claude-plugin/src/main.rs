@@ -260,6 +260,7 @@ impl Plugin {
                 name: None,
                 state: SessionState::Unknown,
                 status: None,
+                note: None,
             })
             .collect()
     }

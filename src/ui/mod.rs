@@ -102,6 +102,12 @@ pub(crate) fn project_view(
                         Tab::Claude(c) => pr(c.session_id.as_ref()),
                         Tab::Markdown(_) => None,
                     },
+                    note: match tab {
+                        Tab::Claude(c) => {
+                            crate::remote::listed_note(project, c.session_id.as_deref())
+                        }
+                        Tab::Markdown(_) => None,
+                    },
                 })
                 .collect(),
         },
@@ -118,6 +124,7 @@ pub(crate) fn project_view(
                     ),
                     active: false,
                     pr: pr(sr.session_id.as_ref()),
+                    note: crate::remote::listed_note(project, sr.session_id.as_deref()),
                 })
                 .collect(),
         },
