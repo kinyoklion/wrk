@@ -1033,7 +1033,7 @@ impl App {
             } else if group.projects.is_empty() {
                 Some("none yet: +".to_string())
             } else {
-                None
+                group.note.clone()
             };
             groups.push(SidebarGroup {
                 id: group.plugin.clone(),
@@ -5927,11 +5927,13 @@ mod tests {
                 name: Some(id.replace('/', "-")),
                 state: Default::default(),
                 status: None,
+                note: None,
             })
             .collect();
         let listing = plugin::Listing {
             projects: ProjectsResponse {
                 group: Some("boxes".into()),
+                note: None,
                 projects: vec![RemoteProject {
                     id: "i-1".into(),
                     name: "dev-box".into(),
@@ -5953,6 +5955,62 @@ mod tests {
             .iter()
             .map(|t| t.name().to_string())
             .collect()
+    }
+
+    #[test]
+    fn listing_notes_show_on_the_heading_and_session_rows_unless_wrk_has_its_own() {
+        use wrk_plugin::proto::{PluginSession, ProjectsResponse, RemoteProject};
+        let mut app = empty_app();
+        let listing = plugin::Listing {
+            projects: ProjectsResponse {
+                group: Some("boxes".into()),
+                note: Some("today $8".into()),
+                projects: vec![RemoteProject {
+                    id: "i-1".into(),
+                    name: "dev-box".into(),
+                    sessions: vec![PluginSession {
+                        id: "web/main".into(),
+                        name: Some("web-main".into()),
+                        state: Default::default(),
+                        status: None,
+                        note: Some("$12".into()),
+                    }],
+                    ..Default::default()
+                }],
+            },
+            can_create: true,
+            can_remove: true,
+            can_close: false,
+            can_confirm_close: false,
+        };
+        app.apply_listing("boxes", Ok(Some(listing)), Rect::new(0, 0, 120, 40));
+        app.refresh_sidebar();
+        let notes = |app: &App| -> Vec<Option<String>> {
+            app.sidebar
+                .rows
+                .iter()
+                .map(|r| match &r.session {
+                    Some((_, s)) => s.note.clone(),
+                    None if r.heading => r.note.clone(),
+                    None => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            notes(&app),
+            [None, Some("today $8".into()), None, Some("$12".into())]
+        );
+        // A failed listing keeps the notes, but wrk's own heading note wins.
+        app.apply_listing(
+            "boxes",
+            Err(anyhow::anyhow!("not signed in")),
+            Rect::new(0, 0, 120, 40),
+        );
+        app.refresh_sidebar();
+        assert_eq!(
+            notes(&app),
+            [None, Some("⚠ unavailable".into()), None, Some("$12".into())]
+        );
     }
 
     #[test]
