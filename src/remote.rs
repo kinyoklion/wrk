@@ -43,6 +43,9 @@ pub struct RemoteGroup {
     pub plugin: String,
     /// The heading: the listing's `group`, else the plugin's name.
     pub label: String,
+    /// The listing's note for the heading (`ProjectsResponse::note`); kept
+    /// from the last good listing while one fails.
+    pub note: Option<String>,
     pub projects: Vec<Project>,
     /// Why the latest listing failed; the projects from the last good one stay.
     pub error: Option<String>,
@@ -176,6 +179,7 @@ impl Remote {
                         self.groups.push(RemoteGroup {
                             plugin: plugin.to_string(),
                             label: plugin.to_string(),
+                            note: None,
                             projects: Vec::new(),
                             error: None,
                             can_create: false,
@@ -234,6 +238,7 @@ impl Remote {
                         .group
                         .filter(|g| !g.trim().is_empty())
                         .unwrap_or_else(|| plugin.to_string()),
+                    note: clean_note(listing.projects.note.as_deref()),
                     projects,
                     error: None,
                     can_create: listing.can_create,
@@ -376,6 +381,24 @@ pub fn listed_status(project: &Project, session_id: Option<&str>) -> Option<Agen
         .status
 }
 
+/// The note the latest listing gave session `session_id` of `project`.
+pub fn listed_note(project: &Project, session_id: Option<&str>) -> Option<String> {
+    let id = session_id?;
+    let session = project
+        .remote
+        .as_ref()?
+        .sessions
+        .iter()
+        .find(|s| s.id == id)?;
+    clean_note(session.note.as_deref())
+}
+
+/// A plugin's note as the sidebar shows it: one line, `None` when blank.
+fn clean_note(note: Option<&str>) -> Option<String> {
+    let note = note?.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!note.is_empty()).then_some(note)
+}
+
 /// The user's home directory, the cwd for a listed project's pane commands.
 pub fn home_dir() -> std::path::PathBuf {
     std::env::var_os("HOME")
@@ -395,6 +418,7 @@ mod tests {
             name: Some(name.into()),
             state: Default::default(),
             status,
+            note: None,
         }
     }
 
@@ -402,6 +426,7 @@ mod tests {
         Ok(Some(Listing {
             projects: ProjectsResponse {
                 group: Some("boxes".into()),
+                note: None,
                 projects,
             },
             can_create: true,
@@ -484,6 +509,49 @@ mod tests {
         // A plugin that fails before it ever listed still gets a group, to say so.
         remote.apply("other", Err("starting the plugin failed".into()), home);
         assert!(remote.group("other").unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn notes_follow_each_listing_and_a_failure_keeps_the_last() {
+        let mut remote = Remote::default();
+        let home = Path::new("/h");
+        let noted = |group: Option<&str>, main: Option<&str>| {
+            let mut main_session = session("p1/main", "web-main", None);
+            main_session.note = main.map(str::to_string);
+            let mut l = listing(vec![sdk_research(vec![
+                main_session,
+                session("p1/fix", "web-fix", None),
+            ])]);
+            if let Ok(Some(l)) = &mut l {
+                l.projects.note = group.map(str::to_string);
+            }
+            l
+        };
+        remote.apply(
+            "boxes",
+            noted(Some("today $8,\n Dec $140"), Some("$12")),
+            home,
+        );
+        let note = |remote: &Remote, id| listed_note(remote.find("boxes/i-1").unwrap(), Some(id));
+        assert_eq!(
+            remote.group("boxes").unwrap().note.as_deref(),
+            Some("today $8, Dec $140"),
+            "one line"
+        );
+        assert_eq!(note(&remote, "p1/main").as_deref(), Some("$12"));
+        assert_eq!(note(&remote, "p1/fix"), None);
+        assert_eq!(note(&remote, "p1/gone"), None);
+
+        remote.apply("boxes", Err("not signed in".into()), home);
+        assert_eq!(
+            remote.group("boxes").unwrap().note.as_deref(),
+            Some("today $8, Dec $140")
+        );
+        assert_eq!(note(&remote, "p1/main").as_deref(), Some("$12"));
+
+        remote.apply("boxes", noted(Some("  "), None), home);
+        assert_eq!(remote.group("boxes").unwrap().note, None, "blank is none");
+        assert_eq!(note(&remote, "p1/main"), None);
     }
 
     #[test]

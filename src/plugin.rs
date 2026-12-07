@@ -839,6 +839,7 @@ pub(crate) mod tests {
                         name: Some("one".into()),
                         state: Default::default(),
                         status: None,
+                        note: None,
                     }],
                 }),
                 Request::Close {
@@ -855,6 +856,7 @@ pub(crate) mod tests {
                 }
                 Request::ListProjects => proto::ok_reply(&ProjectsResponse {
                     group: Some("fakes".into()),
+                    note: None,
                     projects: vec![wrk_plugin::proto::RemoteProject {
                         id: "b1".into(),
                         name: "box-1".into(),
@@ -863,6 +865,7 @@ pub(crate) mod tests {
                             name: Some("svc-main".into()),
                             state: Default::default(),
                             status: Some(wrk_plugin::proto::AgentStatus::Busy),
+                            note: None,
                         }],
                         ..Default::default()
                     }],

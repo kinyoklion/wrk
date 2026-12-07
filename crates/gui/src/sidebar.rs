@@ -266,7 +266,15 @@ impl Workspace {
                     .child(icon)
                     .child(
                         div()
-                            .flex_1()
+                            // With a note the name keeps its width and the
+                            // note takes what's left, so the note is cut first.
+                            .map(|d| {
+                                if info.note.is_some() {
+                                    d.flex_initial()
+                                } else {
+                                    d.flex_1()
+                                }
+                            })
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -280,6 +288,20 @@ impl Workspace {
                             .when(info.active, |d| d.font_weight(FontWeight::MEDIUM))
                             .child(info.name.clone()),
                     )
+                    .when_some(info.note.clone(), |r, note| {
+                        // A listing plugin's note for the session, dimmed.
+                        r.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_faint)
+                                .child(note),
+                        )
+                    })
                     .when_some(info.pr, |r, pr| {
                         r.child(
                             div()
