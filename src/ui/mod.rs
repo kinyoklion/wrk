@@ -63,7 +63,7 @@ fn listed_status(status: wrk_plugin::proto::AgentStatus) -> ProjectStatus {
 
 /// A tab's status, falling back for a plugin-listed project's tab without a
 /// live pane to what the plugin's listing says.
-fn agent_status(project: &Project, tab: &ClaudeTab) -> ProjectStatus {
+pub(crate) fn agent_status(project: &Project, tab: &ClaudeTab) -> ProjectStatus {
     match tab_status(tab) {
         ProjectStatus::None => crate::remote::listed_status(project, tab.session_id.as_deref())
             .map_or(ProjectStatus::None, listed_status),
@@ -545,7 +545,7 @@ fn tab_label(label: &str, active: bool, theme: &Theme) -> Paragraph<'static> {
 
 /// The shown agent tab and the terminal it left, when its process has exited
 /// and that terminal is kept ([`ClaudeTab::exited`]).
-fn shown_exited_agent(app: &App) -> Option<(&ClaudeTab, &crate::ExitedAgent)> {
+pub(crate) fn shown_exited_agent(app: &App) -> Option<(&ClaudeTab, &crate::ExitedAgent)> {
     let tab = app.active_session()?.active_claude_tab()?;
     if tab.pane.is_some() {
         return None;
@@ -555,7 +555,7 @@ fn shown_exited_agent(app: &App) -> Option<(&ClaudeTab, &crate::ExitedAgent)> {
 
 /// What an agent tab without a running PTY shows: for a plugin tab, where its
 /// attach stands; otherwise that the process exited.
-fn agent_placeholder(tab: &ClaudeTab, plugin: Option<&str>, remote: bool) -> String {
+pub(crate) fn agent_placeholder(tab: &ClaudeTab, plugin: Option<&str>, remote: bool) -> String {
     let Some(plugin) = plugin else {
         return format!(
             "{} ({}) is not running — its process exited. Check the harness command in \
@@ -587,7 +587,7 @@ fn agent_placeholder(tab: &ClaudeTab, plugin: Option<&str>, remote: bool) -> Str
 }
 
 /// What the shell pane shows when it has no PTY.
-fn shell_placeholder(app: &App) -> String {
+pub(crate) fn shell_placeholder(app: &App) -> String {
     match (app.active_session(), app.active_project()) {
         (Some(session), Some(project)) if session.shell_pending => format!(
             "starting the shell via plugin '{}'…",
@@ -910,7 +910,7 @@ pub(crate) fn truncate_to_width(s: &str, max: usize) -> String {
 /// status line can shed detail as the window narrows while staying in sync with
 /// any user key overrides. Hard-coded projects-pane keys (`+`, `d`, `u`, `r`,
 /// `/`, `↑`/`↓`, `Enter`) aren't configurable yet, so they're spliced literally.
-fn hint_tiers(app: &App) -> Vec<String> {
+pub(crate) fn hint_tiers(app: &App) -> Vec<String> {
     let km = &app.keymap;
     use crate::keymap::GlobalAction as A;
     if app.select_mode {

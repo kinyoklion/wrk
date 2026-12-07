@@ -20,6 +20,8 @@ mod view;
 
 #[cfg(feature = "highlight")]
 mod highlight;
+#[cfg(feature = "highlight")]
+pub use highlight::{ColoredLine, highlight_colored};
 
 #[cfg(feature = "images")]
 mod image;
@@ -31,7 +33,7 @@ mod heading;
 mod image_view;
 
 pub use block::{ImageRef, ImageSource, MdBlock, RenderedDoc};
-pub use diagram::{DiagramBackend, DiagramCtx, DiagramOutput, NullBackend};
+pub use diagram::{DiagramBackend, DiagramCtx, DiagramOutput, NullBackend, is_diagram_lang};
 
 #[cfg(feature = "mermaid")]
 pub use diagram::CarcimaidBackend;
@@ -46,6 +48,15 @@ pub use ratatui_image::picker::Picker;
 
 #[cfg(feature = "images")]
 pub use image_view::ImageViewer;
+
+/// Decode an image (or rasterize an SVG, with the bundled fonts, at `scale`
+/// times its size) for a frontend that draws pixels itself.
+#[cfg(feature = "images")]
+pub use image::load_scaled as load_image;
+
+/// The `image` crate's types, as [`load_image`] returns them.
+#[cfg(feature = "images")]
+pub use ::image as image_crate;
 
 #[cfg(feature = "images")]
 pub use detect::{query_picker, terminal_prefers_dark};

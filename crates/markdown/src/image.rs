@@ -53,12 +53,18 @@ fn fontdb() -> Arc<fontdb::Database> {
 /// Load an image source into pixels. Returns a short error string on failure so
 /// the caller can fall back to the placeholder line.
 pub(crate) fn load(source: &ImageSource) -> Result<DynamicImage, String> {
+    load_scaled(source, 1.0)
+}
+
+/// [`load`], rasterizing SVG at `scale` times its intrinsic size (a GUI on a
+/// high-density display asks for 2). Raster images load at their own size.
+pub fn load_scaled(source: &ImageSource, scale: f32) -> Result<DynamicImage, String> {
     match source {
-        ImageSource::Svg(svg) => rasterize_svg(svg),
+        ImageSource::Svg(svg) => rasterize_svg_scaled(svg, scale),
         ImageSource::Path(path) => {
             let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
             if looks_like_svg(path, &bytes) {
-                rasterize_svg(&String::from_utf8_lossy(&bytes))
+                rasterize_svg_scaled(&String::from_utf8_lossy(&bytes), scale)
             } else {
                 image::load_from_memory(&bytes).map_err(|e| e.to_string())
             }
@@ -83,7 +89,13 @@ fn looks_like_svg(path: &std::path::Path, bytes: &[u8]) -> bool {
 
 /// Rasterize SVG source to an RGBA image at its intrinsic size, using the
 /// bundled fonts. The terminal protocol scales the result to the display area.
+#[cfg(test)]
 fn rasterize_svg(svg: &str) -> Result<DynamicImage, String> {
+    rasterize_svg_scaled(svg, 1.0)
+}
+
+fn rasterize_svg_scaled(svg: &str, scale: f32) -> Result<DynamicImage, String> {
+    let scale = scale.clamp(0.1, 8.0);
     let mut opt = usvg::Options {
         font_family: SANS_FAMILY.to_string(),
         ..Default::default()
@@ -91,14 +103,15 @@ fn rasterize_svg(svg: &str) -> Result<DynamicImage, String> {
     opt.fontdb = fontdb();
 
     let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| format!("parse svg: {e}"))?;
-    let size = tree.size().to_int_size();
-    let (w, h) = (size.width().max(1), size.height().max(1));
+    let size = tree.size();
+    let w = ((size.width() * scale).ceil() as u32).max(1);
+    let h = ((size.height() * scale).ceil() as u32).max(1);
 
     let mut pixmap =
         tiny_skia::Pixmap::new(w, h).ok_or_else(|| format!("cannot allocate a {w}x{h} pixmap"))?;
     resvg::render(
         &tree,
-        tiny_skia::Transform::identity(),
+        tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
 

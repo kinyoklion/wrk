@@ -1,0 +1,81 @@
+[package]
+name = "wrk-gui"
+description = "A desktop window for wrk: the same projects, agent sessions and plugins as the wrk TUI, drawn with GPUI."
+version = "0.1.18" # x-release-please-version
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+
+[[bin]]
+name = "wrk-gui"
+path = "src/main.rs"
+
+[dependencies]
+# The window toolkit. Its HTTP client is replaced by a network-free stand-in
+# (see [patch.crates-io] in the workspace manifest).
+gpui = "0.2.2"
+# The core: App, plugins, IPC, PRs, reviews. The GUI is a frontend over it.
+wrk = { path = "../.." }
+wrk-markdown = { workspace = true, features = ["highlight", "images", "mermaid"] }
+wrk-plugin = { workspace = true }
+# The core takes keys as crossterm events and sizes panes in ratatui rects.
+crossterm = { workspace = true }
+ratatui = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+toml = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false }
+# gpui reports renderer and platform trouble through `log`; RUST_LOG=info
+# shows it on stderr.
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
+log = "0.4"
+
+# ---------------------------------------------------------------- packaging
+# One package, `wrk`, with both frontends: the TUI (`wrk`, `wrk-md`) and the
+# window (`wrk-gui`). Built by packaging/build-packages.sh, which compiles all
+# three binaries first. The window links libxcb and libxkbcommon, and loads
+# Vulkan, Wayland and fontconfig at run time, so those are listed by hand.
+
+[package.metadata.deb]
+name = "wrk"
+maintainer = "Ryan Lamb"
+copyright = "Ryan Lamb"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+wrk juggles concurrent coding-agent sessions (Claude Code, Kimi), one per \
+project: a terminal UI (wrk) and a desktop window (wrk-gui) over the same \
+projects, sessions, plugins, documents and reviews."""
+section = "devel"
+priority = "optional"
+depends = "$auto, libvulkan1, libwayland-client0, libwayland-cursor0, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6"
+recommends = "mesa-vulkan-drivers"
+assets = [
+    ["target/release/wrk-gui", "usr/bin/", "755"],
+    ["target/release/wrk", "usr/bin/", "755"],
+    ["target/release/wrk-md", "usr/bin/", "755"],
+    ["../../packaging/wrk-gui.desktop", "usr/share/applications/", "644"],
+    ["assets/wrk.svg", "usr/share/icons/hicolor/scalable/apps/wrk-gui.svg", "644"],
+    ["../../README.md", "usr/share/doc/wrk/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "wrk"
+summary = "Manage concurrent coding-agent sessions: a TUI and a desktop window"
+assets = [
+    { source = "target/release/wrk-gui", dest = "/usr/bin/wrk-gui", mode = "755" },
+    { source = "target/release/wrk", dest = "/usr/bin/wrk", mode = "755" },
+    { source = "target/release/wrk-md", dest = "/usr/bin/wrk-md", mode = "755" },
+    { source = "../../packaging/wrk-gui.desktop", dest = "/usr/share/applications/wrk-gui.desktop", mode = "644" },
+    { source = "assets/wrk.svg", dest = "/usr/share/icons/hicolor/scalable/apps/wrk-gui.svg", mode = "644" },
+    { source = "../../README.md", dest = "/usr/share/doc/wrk/README.md", mode = "644", doc = true },
+]
+auto-req = "auto"
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+libwayland-client = "*"
+libwayland-cursor = "*"
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+fontconfig = "*"
+freetype = "*"

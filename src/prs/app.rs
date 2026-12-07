@@ -108,7 +108,7 @@ impl App {
     }
 
     /// Every PR, local and plugin, newest first.
-    pub(crate) fn pr_rows(&self) -> Vec<PrRow> {
+    pub fn pr_rows(&self) -> Vec<PrRow> {
         if !self.prs.enabled {
             return Vec::new();
         }

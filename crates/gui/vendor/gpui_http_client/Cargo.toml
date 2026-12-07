@@ -1,0 +1,19 @@
+[package]
+name = "gpui_http_client"
+# Must satisfy gpui 0.2.2's requirement so `[patch.crates-io]` can replace it.
+version = "0.2.2"
+edition = "2024"
+description = "Network-free stand-in for gpui_http_client: gpui's HTTP types, with no client."
+license = "Apache-2.0"
+publish = false
+
+[features]
+# gpui's own test-support feature forwards to this; nothing uses it here.
+test-support = []
+
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+# Type definitions only (Request, Response, StatusCode, Uri, HeaderValue).
+http = "1.1"
+url = "2"

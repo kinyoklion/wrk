@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=wrk
+GenericName=Agent session manager
+Comment=Juggle concurrent coding-agent sessions, one per project
+Exec=wrk-gui
+Icon=wrk-gui
+Terminal=false
+Categories=Development;
+Keywords=claude;agent;terminal;sessions;
+StartupWMClass=wrk-gui

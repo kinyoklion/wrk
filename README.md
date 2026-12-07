@@ -1,7 +1,8 @@
 # wrk
 
 A terminal UI for juggling several concurrent Claude Code sessions, one per
-project. Linux-only, native rendering (via your terminal), built on
+project — and a desktop window, `wrk-gui`, over the same projects and sessions
+(see [Desktop window](#desktop-window-wrk-gui)). Linux-only, native rendering (via your terminal), built on
 [Ratatui](https://ratatui.rs) + [alacritty_terminal](https://crates.io/crates/alacritty_terminal)
 + [portable-pty](https://crates.io/crates/portable-pty).
 
@@ -134,6 +135,39 @@ The Nix flake provides the toolchain. Without Nix, any Rust ≥ 1.86 (edition
 markdown viewer, below). The markdown renderer itself lives in the reusable
 `wrk-markdown` library crate under `crates/markdown`. Release tarballs bundle
 both `wrk` and `wrk-md`.
+
+## Desktop window (`wrk-gui`)
+
+`wrk-gui` is the same wrk in a window, drawn with [GPUI](https://www.gpui.rs):
+the same `projects.toml`, `settings.toml`, sessions, plugins, hooks, pull
+requests, reviews, widgets and API, and the same keyboard shortcuts, plus the
+mouse — click and double-click in the sidebar and tab strip, a split divider
+and sidebar edge to drag, text selection (click, double-click for a word, triple for a line), Ctrl+click
+links, files dropped onto a pane. Documents are typeset with real fonts,
+highlighted code and rendered Mermaid diagrams. The TUI keeps working; run
+either.
+
+```sh
+nix run .#wrk-gui                      # or: nix build .#wrk-gui
+nix develop -c cargo run -p wrk-gui    # from a checkout
+packaging/build-packages.sh            # dist/wrk_*.deb (Debian 12+, Ubuntu) and dist/wrk-*.rpm (Fedora)
+```
+
+The packages install `wrk`, `wrk-md` and `wrk-gui`, with a desktop entry.
+Without Nix, building it needs a C toolchain, `cmake`, `clang`, `pkg-config`
+and the development files for xkbcommon (+x11), Wayland, Vulkan, fontconfig,
+freetype and xcb; `packaging/build-packages.sh` lists the Debian and Fedora
+names. It runs on Wayland and X11 with a Vulkan driver.
+
+Window-only keys: `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, `Ctrl+,`
+settings, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` terminal text size, `Shift+PgUp` /
+`Shift+PgDn` scroll back. Its look is set in the settings panel and saved to
+`~/.config/wrk/gui.toml`: light, dark or the system's appearance, and for each
+panel (header and status bar, sidebar, agent terminals, shell, documents,
+dialogs) how transparent and how frosted it is. The blur behind a see-through
+panel is your compositor's (KDE, Hyprland, SwayFX); frost is drawn by wrk and
+keeps text legible where there is none. `wrk-gui <subcommand>` is the wrk CLI,
+so hooks installed from either work with both. Design notes: `docs/gui.md`.
 
 ## Standalone markdown viewer (`wrk-md`)
 

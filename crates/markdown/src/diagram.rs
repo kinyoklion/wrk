@@ -14,7 +14,7 @@ use crate::theme::MdTheme;
 
 /// Languages whose fenced blocks are treated as diagrams (routed to the
 /// [`DiagramBackend`]) rather than syntax-highlighted as code.
-pub(crate) fn is_diagram_lang(lang: &str) -> bool {
+pub fn is_diagram_lang(lang: &str) -> bool {
     matches!(lang.trim().to_ascii_lowercase().as_str(), "mermaid")
 }
 
