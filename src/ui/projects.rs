@@ -85,6 +85,8 @@ pub struct SessionInfo {
     pub active: bool,
     /// The pull requests its session opened, if any.
     pub pr: Option<crate::prs::PrMarker>,
+    /// Shown dimmed after the name: a listing plugin's note for the session.
+    pub note: Option<String>,
 }
 
 /// What the sidebar lists under one project.
@@ -492,11 +494,20 @@ impl ProjectSidebar {
         });
         let marker_width = marker.as_ref().map_or(0, |m| m.width());
         let room = width.saturating_sub(cell_width(INDENT) + cell_width(glyph) + marker_width);
+        let name = truncate_to_width(&session.name, room);
+        // The note gets what the name and the marker leave, so it's cut first.
+        let note_room = room.saturating_sub(cell_width(&name));
         let mut spans = vec![
             Span::raw(INDENT),
             Span::styled(glyph, Style::default().fg(color)),
-            Span::styled(truncate_to_width(&session.name, room), name_style),
+            Span::styled(name, name_style),
         ];
+        if let Some(note) = &session.note
+            && note_room > 1
+        {
+            let note = truncate_to_width(&format!(" {note}"), note_room);
+            spans.push(Span::styled(note, Style::default().fg(theme.hint)));
+        }
         spans.extend(marker);
         Line::from(spans)
     }
@@ -664,6 +675,7 @@ mod tests {
     fn agent(name: &str) -> SessionInfo {
         SessionInfo {
             pr: None,
+            note: None,
             name: name.to_string(),
             kind: SessionKind::Agent(ProjectStatus::Waiting),
             active: false,
@@ -1019,6 +1031,41 @@ mod tests {
             sb.selected_row().map(SidebarRow::key),
             Some(session("boxes/i-1", 1))
         );
+    }
+
+    #[test]
+    fn session_notes_sit_between_the_name_and_the_pr_marker_and_are_cut_first() {
+        let noted = |name: &str, note: &str, pr: bool| SessionInfo {
+            note: Some(note.into()),
+            pr: pr.then_some(crate::prs::PrMarker {
+                count: 1,
+                urgency: crate::prs::PrUrgency::Open,
+            }),
+            ..agent(name)
+        };
+        let mut sb = ProjectSidebar::default();
+        sb.rebuild(&local(&store(&["wrk"])), |_| ProjectView {
+            loaded: false,
+            sessions: vec![
+                noted("main", "$12", true),
+                noted("web", "$3", false),
+                noted("a long session name", "$140", false),
+                noted("session name", "$140", true),
+            ],
+        });
+        let lines = rendered(&mut sb, Rect::new(0, 0, 24, 7));
+        assert_eq!(lines[2], "│  ● main $12 ⇡        │");
+        assert_eq!(lines[3], "│  ● web $3            │");
+        // The name keeps priority: the note gets only what's left …
+        assert_eq!(lines[4], "│  ● a long session na…│");
+        assert_eq!(lines[5], "│  ● session name $1… ⇡│");
+        // … and the filter doesn't match it.
+        let mut sb = filtered("$12");
+        sb.rebuild(&local(&store(&["wrk"])), |_| ProjectView {
+            loaded: false,
+            sessions: vec![noted("main", "$12", false)],
+        });
+        assert!(keys(&sb).is_empty());
     }
 
     #[test]

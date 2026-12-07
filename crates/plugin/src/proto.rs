@@ -272,6 +272,10 @@ pub struct PluginSession {
     /// The agent's activity, when the plugin knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<AgentStatus>,
+    /// A few words shown dimmed after the session's name in the sidebar (what
+    /// it has cost, say). Only read from a [`Request::ListProjects`] listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Reply to [`Request::ListSessions`].
@@ -309,6 +313,10 @@ pub struct ProjectsResponse {
     /// The sidebar group's heading; `None` ⇒ the plugin's name in settings.toml.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// A few words shown dimmed after the group's heading; wrk's own note
+    /// (loading, unavailable) wins over it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub projects: Vec<RemoteProject>,
 }
 
