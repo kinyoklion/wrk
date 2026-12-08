@@ -114,6 +114,10 @@ pub struct Workspace {
     /// The window in cells, as the core's `body` rect.
     pub body: Rect,
     pub drag: Option<Drag>,
+    /// The terminal under the pointer, and the link in it underlined while
+    /// Ctrl is held (its viewport row and columns): Ctrl+click opens it.
+    pub pointer_pane: Option<PaneTarget>,
+    pub link_hover: Option<(PaneTarget, usize, std::ops::Range<usize>)>,
     pub docs: DocCache,
     pub image_view: Option<ImageView>,
     /// Pixel scroll not yet a whole line, per terminal.
@@ -185,6 +189,8 @@ impl Workspace {
             bounds: PaneBounds::default(),
             body: Rect::new(0, 0, 160, 48),
             drag: None,
+            pointer_pane: None,
+            link_hover: None,
             docs: DocCache::default(),
             image_view: None,
             wheel_rest: 0.0,
@@ -661,6 +667,20 @@ impl Render for Workspace {
             .on_key_down(cx.listener(Self::on_key_down))
             .capture_any_mouse_down(cx.listener(|this, _, window, _| window.focus(&this.focus)))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
+            .on_modifiers_changed(cx.listener(
+                |this, e: &gpui::ModifiersChangedEvent, window, cx| {
+                    // Pressing or letting go of Ctrl over a terminal shows or
+                    // hides the link under the pointer.
+                    if let Some(target) = this.pointer_pane {
+                        this.terminal_hover(
+                            target,
+                            window.mouse_position(),
+                            e.modifiers.control,
+                            cx,
+                        );
+                    }
+                },
+            ))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_root_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_root_mouse_up))

@@ -205,9 +205,10 @@ on smoke.
   * The wheel scrolls scrollback, or goes to the program when it asked for
     mouse reporting, in which case clicks and drags are forwarded too.
     `Shift` overrides and selects.
-  * `Ctrl+click` opens a URL.
+  * `Ctrl+click` opens a URL. Holding `Ctrl` over one underlines it and shows
+    the pointing hand.
   * In a document, the wheel scrolls, a click on an image opens the viewer, and
-    a click on a link opens it.
+    a click on a link opens it. A link under the pointer is underlined.
 * **Drag and drop.** Dropping files on a plugin pane offers to send them, as a
   dropped-path paste does in the TUI. Dropping a `.md` file anywhere else opens
   it as a document tab.
