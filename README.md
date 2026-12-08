@@ -340,6 +340,7 @@ by default; tmux needs `set -g set-clipboard on`).
 | `d` | delete the selected (or selected session's) project (modal). On a project a plugin lists, or one of its tabs, the plugin's own form says what removing it means |
 | `u` | unload the selected (or selected session's) project — kill its claude + shell, free the session (modal) |
 | `/` | fuzzy filter over projects **and** sessions — a query matches `"<project> <session>"`, so `wrk issues` narrows to one session; `↑`/`↓` move, `Enter` opens, `Esc` clears |
+| `m` (or right-click) | the selected row's context menu: open, new session, open a document, unload, remove, and any actions the row's plugin offers |
 | `r` | reload `projects.toml` from disk |
 | `q` | quit |
 

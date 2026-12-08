@@ -118,6 +118,10 @@ pub struct Workspace {
     /// Ctrl is held (its viewport row and columns): Ctrl+click opens it.
     pub pointer_pane: Option<PaneTarget>,
     pub link_hover: Option<(PaneTarget, usize, std::ops::Range<usize>)>,
+    /// Where the open context menu was asked for (window coordinates).
+    pub menu_at: Option<gpui::Point<Pixels>>,
+    /// The window's size, as last laid out.
+    pub viewport: gpui::Size<Pixels>,
     pub docs: DocCache,
     pub image_view: Option<ImageView>,
     /// Pixel scroll not yet a whole line, per terminal.
@@ -191,6 +195,8 @@ impl Workspace {
             drag: None,
             pointer_pane: None,
             link_hover: None,
+            menu_at: None,
+            viewport: gpui::size(px(1280.0), px(800.0)),
             docs: DocCache::default(),
             image_view: None,
             wheel_rest: 0.0,
@@ -497,7 +503,7 @@ impl Workspace {
         self.save_config();
     }
 
-    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let target = self.focused_pane_target();
         let text = target
             .and_then(|t| self.pane(t))
@@ -511,7 +517,7 @@ impl Workspace {
         }
     }
 
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             frontend::paste(&mut self.app, text, self.body);
             self.app.refresh_sidebar();
@@ -633,6 +639,7 @@ impl Workspace {
         }
         let m = self.metrics.as_ref().expect("measured above");
         let viewport = window.viewport_size();
+        self.viewport = viewport;
         let cols = f32::from(viewport.width) / f32::from(m.cell_width);
         let rows = (f32::from(viewport.height) - HEADER_HEIGHT - STATUS_HEIGHT - TABS_HEIGHT)
             / f32::from(m.line_height);

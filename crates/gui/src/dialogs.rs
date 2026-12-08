@@ -629,6 +629,7 @@ impl Workspace {
                 )
             }
             ModalState::PullRequests(m) => self.render_pr_list(m, theme, cx),
+            ModalState::ContextMenu(m) => self.render_context_menu(m, theme, cx),
         })
     }
 

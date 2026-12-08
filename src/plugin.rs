@@ -26,13 +26,13 @@ use anyhow::{Context, Result, anyhow};
 use serde::de::IgnoredAny;
 use wrk_plugin::client;
 pub use wrk_plugin::proto::Capabilities;
+pub use wrk_plugin::proto::{
+    ActionResponse, AttachResponse, CreateResponse, FormResponse, PluginAction, PluginSession,
+    ProjectsResponse, RemoveResponse, SessionPr,
+};
 use wrk_plugin::proto::{
     AttachKind, AttachRequest, HelloResponse, ListResponse, OfferedFile, ProjectPayload,
     PrsResponse, Request, TransferResponse,
-};
-pub use wrk_plugin::proto::{
-    AttachResponse, CreateResponse, FormResponse, PluginSession, ProjectsResponse, RemoveResponse,
-    SessionPr,
 };
 
 use crate::settings::PluginConfig;
@@ -127,6 +127,19 @@ pub enum Job {
     Put(Outgoing),
     /// List the pull requests the plugin's sessions opened.
     ListPrs,
+    /// Fetch the form for plugin action `action`.
+    ActionForm {
+        action: String,
+        project: Option<ProjectPayload>,
+        session_id: Option<String>,
+    },
+    /// Run plugin action `action` (with its form's values, if it had one).
+    Action {
+        action: String,
+        project: Option<ProjectPayload>,
+        session_id: Option<String>,
+        values: BTreeMap<String, String>,
+    },
 }
 
 /// Which of a plugin's forms a [`PluginEvent::Form`] is.
@@ -135,6 +148,8 @@ pub enum FormFor {
     Create,
     Remove,
     Close,
+    /// A plugin action's form (which one is on the form's modal).
+    Action,
 }
 
 /// A plugin's answer to [`Job::ListProjects`].
@@ -151,6 +166,8 @@ pub struct Listing {
     /// The plugin advertises `close_form` too: closing asks it for a
     /// confirmation first.
     pub can_confirm_close: bool,
+    /// The plugin advertises `actions`: the listing's actions are offered.
+    pub can_act: bool,
 }
 
 /// The outcome of a [`Job`], for the event loop. Errors are for display (the
@@ -193,6 +210,11 @@ pub enum PluginEvent {
     Removed {
         plugin: String,
         result: Result<RemoveResponse>,
+    },
+    /// A plugin action was run.
+    Acted {
+        plugin: String,
+        result: Result<ActionResponse>,
     },
     /// A confirmed `close` was answered.
     Closed {
@@ -521,6 +543,7 @@ impl Worker {
                         can_remove: conn.caps.remove,
                         can_close: conn.caps.close_listed,
                         can_confirm_close: conn.caps.close_listed && conn.caps.close_form,
+                        can_act: conn.caps.actions,
                     }))
                 });
                 PluginEvent::Projects { plugin, result }
@@ -593,6 +616,48 @@ impl Worker {
                     client::call(&conn.socket, &request, conn.timeout)
                 });
                 PluginEvent::Removed { plugin, result }
+            }
+            Job::ActionForm {
+                action,
+                project,
+                session_id,
+            } => {
+                let result = self.connect(true).and_then(|conn| {
+                    if !conn.caps.actions {
+                        return Err(anyhow!("it has no actions"));
+                    }
+                    let request = Request::ActionForm {
+                        action,
+                        project,
+                        session_id,
+                    };
+                    client::call(&conn.socket, &request, conn.timeout)
+                });
+                PluginEvent::Form {
+                    plugin,
+                    purpose: FormFor::Action,
+                    result,
+                }
+            }
+            Job::Action {
+                action,
+                project,
+                session_id,
+                values,
+            } => {
+                let result = self.connect(true).and_then(|conn| {
+                    if !conn.caps.actions {
+                        return Err(anyhow!("it has no actions"));
+                    }
+                    let request = Request::Action {
+                        action,
+                        project,
+                        session_id,
+                        values,
+                    };
+                    client::call(&conn.socket, &request, conn.timeout)
+                });
+                PluginEvent::Acted { plugin, result }
             }
             Job::Receive {
                 project,
@@ -798,6 +863,14 @@ pub(crate) mod tests {
         }
     }
 
+    fn action(id: &str, label: &str, form: bool) -> wrk_plugin::proto::PluginAction {
+        wrk_plugin::proto::PluginAction {
+            id: id.into(),
+            label: label.into(),
+            form,
+        }
+    }
+
     fn sh(script: &str) -> Vec<String> {
         vec!["sh".into(), "-c".into(), script.into()]
     }
@@ -840,6 +913,7 @@ pub(crate) mod tests {
                         state: Default::default(),
                         status: None,
                         note: None,
+                        actions: Vec::new(),
                     }],
                 }),
                 Request::Close {
@@ -866,9 +940,32 @@ pub(crate) mod tests {
                             state: Default::default(),
                             status: Some(wrk_plugin::proto::AgentStatus::Busy),
                             note: None,
+                            actions: vec![action("snapshot", "Snapshot", true)],
                         }],
+                        actions: vec![action("restart", "Restart", false)],
                         ..Default::default()
                     }],
+                    actions: vec![action("new-vm", "New VM", true)],
+                }),
+                Request::ActionForm { action, .. } => proto::ok_reply(&FormResponse {
+                    title: format!("Run {action}"),
+                    ..Default::default()
+                }),
+                // Says what it ran on; `new-vm` makes box-1.
+                Request::Action {
+                    action,
+                    project,
+                    session_id,
+                    values,
+                } => proto::ok_reply(&CreateResponse {
+                    project: (action == "new-vm").then(|| "b1".to_string()),
+                    session: None,
+                    message: Some(format!(
+                        "{action} on {}/{} with {}",
+                        project.map_or_else(|| "-".to_string(), |p| p.name),
+                        session_id.as_deref().unwrap_or("-"),
+                        values.len()
+                    )),
                 }),
                 Request::CreateForm { .. } => proto::ok_reply(&FormResponse {
                     title: "New".into(),
@@ -982,6 +1079,7 @@ pub(crate) mod tests {
             fetch: true,
             put: true,
             prs: true,
+            actions: true,
         };
         serve_fake(UnixListener::bind(socket).unwrap(), all, None, None);
     }

@@ -43,8 +43,11 @@ pub struct PluginFormModal {
     pub context: Option<String>,
     /// Whether submitting creates or removes.
     pub purpose: FormFor,
-    /// For a removal: the session (tab) being removed, if it's one.
+    /// For a removal: the session (tab) being removed, if it's one. For an
+    /// action: the session it's for, if it's one.
     pub session_id: Option<String>,
+    /// For an action: the plugin's id for it, and its label.
+    pub action: Option<(String, String)>,
     /// `None` until the plugin's description arrives.
     pub form: Option<FormResponse>,
     /// One value per field of `form`, by index: a text field's text, or the
@@ -66,6 +69,7 @@ impl PluginFormModal {
             context,
             purpose: FormFor::Create,
             session_id: None,
+            action: None,
             form: None,
             values: Vec::new(),
             focus: 0,
@@ -236,6 +240,23 @@ impl PluginFormModal {
         }
     }
 
+    /// The form for plugin action `id` (labelled `label`), on the plugin's
+    /// group (no `context`), listed project `context`, or its session.
+    pub fn acting(
+        plugin: String,
+        heading: String,
+        (id, label): (String, String),
+        context: Option<String>,
+        session_id: Option<String>,
+    ) -> Self {
+        Self {
+            purpose: FormFor::Action,
+            session_id,
+            action: Some((id, label)),
+            ..Self::loading(plugin, heading, context)
+        }
+    }
+
     /// The description, wrapped to `width`.
     fn description_lines(&self, width: usize) -> Vec<String> {
         let Some(text) = self.form.as_ref().and_then(|f| f.description.as_deref()) else {
@@ -401,6 +422,10 @@ impl PluginFormModal {
                 FormFor::Create => "create".into(),
                 FormFor::Remove => "remove".into(),
                 FormFor::Close => "close".into(),
+                FormFor::Action => self
+                    .action
+                    .as_ref()
+                    .map_or_else(|| "run".into(), |(_, label)| label.clone()),
             })
             .to_lowercase();
         let (footer, style) = match (&self.error, self.submitting) {

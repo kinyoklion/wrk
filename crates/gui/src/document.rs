@@ -797,6 +797,12 @@ impl Workspace {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                    this.open_document_menu(e.position, cx);
+                }),
+            )
             .child(
                 div()
                     .flex()

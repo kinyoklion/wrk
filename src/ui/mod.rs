@@ -256,6 +256,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     frame.set_cursor_position(cursor);
                 }
             }
+            ModalState::ContextMenu(m) => m.render(area, frame.buffer_mut(), &theme),
         }
         return;
     }
@@ -945,7 +946,7 @@ pub(crate) fn hint_tiers(app: &App) -> Vec<String> {
             let grow = km.display(A::GrowClaude);
             vec![
                 format!(
-                    "↑/↓ Enter/dbl-click  +/d/u/r  / filter  {sidebar} sidebar  \
+                    "↑/↓ Enter/dbl-click  +/d/u/r  m/right-click menu  / filter  {sidebar} sidebar  \
                      {layout} layout  {shrink}/{grow} resize  {quit} quit"
                 ),
                 format!("↑/↓ Enter  +/d/u/r  {sidebar} sidebar  {layout} layout  {quit} quit"),
@@ -997,6 +998,8 @@ pub enum ModalState {
     SendFiles(modal::SendFilesModal),
     /// The list of pull requests sessions opened (`Alt+g`).
     PullRequests(prs::PrListModal),
+    /// A context menu (a right-click, or `m` in the sidebar).
+    ContextMenu(crate::menu::ContextMenu),
 }
 
 #[cfg(test)]

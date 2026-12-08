@@ -102,6 +102,8 @@ pub struct RemoteMeta {
     pub state: Option<String>,
     /// The sessions as last listed, for the status of tabs without a live pane.
     pub sessions: Vec<wrk_plugin::proto::PluginSession>,
+    /// The plugin actions its context menu offers (see `remote::Remote`).
+    pub actions: Vec<wrk_plugin::proto::PluginAction>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
