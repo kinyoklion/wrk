@@ -165,7 +165,14 @@ pub struct DocCache {
     column: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The column width pictures were last made for.
     column_used: Cell<f32>,
+    /// The link under the pointer: its document, paragraph and link index.
+    /// Only that link is underlined.
+    hovered_link: Option<(PathBuf, LinkId)>,
 }
+
+/// A link in a typeset document: its paragraph's number in render order and
+/// its index among that paragraph's links.
+type LinkId = (usize, usize);
 
 impl DocCache {
     /// Forget every parse (the appearance changed: diagrams and code are
@@ -196,6 +203,29 @@ impl DocCache {
             entry.key = key;
         }
         entry
+    }
+
+    /// The hovered link in this document, if any.
+    fn hovered_link(&self, path: &Path) -> Option<LinkId> {
+        self.hovered_link
+            .as_ref()
+            .filter(|(p, _)| p == path)
+            .map(|(_, id)| *id)
+    }
+
+    /// Record which link of this document's paragraph `paragraph` is under
+    /// the pointer (`None`: none of them). Returns whether that changed.
+    fn hover_link(&mut self, path: &Path, paragraph: usize, link: Option<usize>) -> bool {
+        let before = self.hovered_link.clone();
+        match link {
+            Some(l) => self.hovered_link = Some((path.to_path_buf(), (paragraph, l))),
+            None => {
+                if self.hovered_link(path).is_some_and(|(p, _)| p == paragraph) {
+                    self.hovered_link = None;
+                }
+            }
+        }
+        before != self.hovered_link
     }
 
     pub fn scroll(&self, path: &Path) -> Option<&ScrollHandle> {
@@ -628,15 +658,24 @@ struct Ink {
     /// for these.
     column: f32,
     scale: f32,
+    /// The document, and its link under the pointer (underlined).
+    doc: Rc<Path>,
+    hovered_link: Option<LinkId>,
 }
 
 /// A paragraph's text, its styled runs, and its links (byte range → url).
 type Runs = (SharedString, Vec<TextRun>, Vec<(Range<usize>, String)>);
 
-fn runs(spans: &[Span], ink: &Ink, base_bold: bool) -> Runs {
+/// Typeset a paragraph's spans. Links are drawn in the link color, and the
+/// one at index `hovered` (if any) is underlined, so the pointer shows what a
+/// click would follow. Neighboring spans of one link (`[a **b**](x)`) make
+/// one link, underlined whole.
+fn runs(spans: &[Span], ink: &Ink, base_bold: bool, hovered: Option<usize>) -> Runs {
     let mut text = String::new();
     let mut runs = Vec::new();
-    let mut links = Vec::new();
+    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    // Each run's link index, to underline the hovered one's runs.
+    let mut run_links: Vec<Option<usize>> = Vec::new();
     for s in spans {
         if s.text.is_empty() {
             continue;
@@ -667,18 +706,31 @@ fn runs(spans: &[Span], ink: &Ink, base_bold: bool) -> Runs {
             },
             color,
             background_color: s.code.then_some(ink.code_bg),
-            underline: s.link.as_ref().map(|_| UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(Hsla { a: 0.5, ..ink.link }),
-                wavy: false,
-            }),
+            underline: None,
             strikethrough: s.strike.then_some(StrikethroughStyle {
                 thickness: px(1.0),
                 color: Some(ink.muted),
             }),
         });
-        if let Some(link) = &s.link {
-            links.push((start..text.len(), link.clone()));
+        run_links.push(s.link.as_ref().map(|link| {
+            match links.last_mut() {
+                Some((range, last)) if range.end == start && last == link => {
+                    range.end = text.len();
+                }
+                _ => links.push((start..text.len(), link.clone())),
+            }
+            links.len() - 1
+        }));
+    }
+    if let Some(h) = hovered {
+        for (run, link) in runs.iter_mut().zip(run_links) {
+            if link == Some(h) {
+                run.underline = Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(ink.link),
+                    wavy: false,
+                });
+            }
         }
     }
     (text.into(), runs, links)
@@ -713,6 +765,8 @@ impl Workspace {
             edge: theme.edge,
             column: self.docs.column_width(),
             scale: window.scale_factor(),
+            hovered_link: self.docs.hovered_link(&path),
+            doc: Rc::from(path.as_path()),
         };
         let column_probe = self.docs.column.clone();
         let base = path.parent().map(Path::to_path_buf);
@@ -827,8 +881,10 @@ fn paragraph(
     counter: &mut usize,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let (text, runs, links) = runs(spans, ink, bold);
     *counter += 1;
+    let id = *counter;
+    let hovered = ink.hovered_link.filter(|(p, _)| *p == id).map(|(_, l)| l);
+    let (text, runs, links) = runs(spans, ink, bold, hovered);
     let styled = StyledText::new(text).with_runs(runs);
     if links.is_empty() {
         return div().child(styled).into_any_element();
@@ -837,7 +893,27 @@ fn paragraph(
     let targets: Vec<String> = links.into_iter().map(|(_, l)| l).collect();
     let base = base.map(Path::to_path_buf);
     let weak = cx.entity().downgrade();
-    InteractiveText::new(("doc-text", *counter), styled)
+    // Hovering: underline the link under the pointer. The text reports the
+    // character under it while the pointer is over the text; the wrapper
+    // reports leaving, which the text doesn't.
+    let hover = {
+        let weak = weak.clone();
+        let doc = ink.doc.clone();
+        move |link: Option<usize>, cx: &mut gpui::App| {
+            let _ = weak.update(cx, |this, cx| {
+                if this.docs.hover_link(&doc, id, link) {
+                    cx.notify();
+                }
+            });
+        }
+    };
+    let leave = hover.clone();
+    let text_ranges = ranges.clone();
+    let text = InteractiveText::new(("doc-text", id), styled)
+        .on_hover(move |ix, _, _, cx| {
+            let link = ix.and_then(|ix| text_ranges.iter().position(|r| r.contains(&ix)));
+            hover(link, cx);
+        })
         .on_click(ranges, move |i, _, cx| {
             let Some(target) = targets.get(i).cloned() else {
                 return;
@@ -863,7 +939,15 @@ fn paragraph(
                 }
                 cx.notify();
             });
+        });
+    div()
+        .id(("doc-links", id))
+        .on_hover(move |inside, _, cx| {
+            if !*inside {
+                leave(None, cx);
+            }
         })
+        .child(text)
         .into_any_element()
 }
 
@@ -1186,6 +1270,49 @@ mod tests {
         let link = spans.iter().find(|s| s.link.is_some()).unwrap();
         assert_eq!(link.text, "the docs");
         assert_eq!(link.link.as_deref(), Some("https://example.com"));
+    }
+
+    /// Only the hovered link is underlined, all of it, and a link split
+    /// over styles (`[a **b**](x)`) is one link.
+    #[test]
+    fn only_the_hovered_link_is_underlined() {
+        let blocks = parse(
+            "[one **bold**](https://a.example) and [two](https://b.example)",
+            None,
+            false,
+            false,
+        );
+        let Block::Paragraph(spans) = &blocks[0] else {
+            panic!()
+        };
+        let c = gpui::black();
+        let ink = Ink {
+            text: c,
+            muted: c,
+            faint: c,
+            link: c,
+            code_bg: c,
+            edge: c,
+            column: 600.0,
+            scale: 1.0,
+            doc: Rc::from(Path::new("doc.md")),
+            hovered_link: None,
+        };
+        let underlined = |hovered| {
+            let (text, runs, links) = runs(spans, &ink, false, hovered);
+            let mut at = 0;
+            let mut out = String::new();
+            for r in &runs {
+                if r.underline.is_some() {
+                    out.push_str(&text[at..at + r.len]);
+                }
+                at += r.len;
+            }
+            (out, links.len())
+        };
+        assert_eq!(underlined(None), (String::new(), 2));
+        assert_eq!(underlined(Some(0)), ("one bold".to_string(), 2));
+        assert_eq!(underlined(Some(1)), ("two".to_string(), 2));
     }
 
     #[test]

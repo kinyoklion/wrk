@@ -4,8 +4,9 @@
 
 use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Modifiers, MouseButton, MouseDownEvent, Pixels,
-    Point, ScrollDelta, ScrollWheelEvent, Window, div, prelude::*, px, relative, svg,
+    AnyElement, ClickEvent, Context, FontWeight, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, Window, div, prelude::*, px,
+    relative, svg,
 };
 use wrk::pane::Focus;
 use wrk::pane::terminal::SelectBy;
@@ -385,7 +386,13 @@ impl Workspace {
             focused,
             bounds_out: slot,
             faded: caption.is_some(),
+            link: self
+                .link_hover
+                .as_ref()
+                .filter(|(t, _, _)| *t == target)
+                .map(|(_, row, cols)| (*row, cols.clone())),
         };
+        let on_link = paint.link.is_some();
         let id = match target {
             PaneTarget::Agent => "agent-pane",
             PaneTarget::Shell => "shell-pane",
@@ -407,7 +414,15 @@ impl Workspace {
                     gpui::transparent_black()
                 })
             })
-            .cursor_text()
+            .map(|d| if on_link { d.cursor_pointer() } else { d.cursor_text() })
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                this.terminal_hover(target, e.position, e.modifiers.control, cx)
+            }))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.terminal_leave(target, cx)
+                }
+            }))
             .child(
                 div()
                     .flex_1()
@@ -590,7 +605,63 @@ impl Workspace {
         } else if let Some(pane) = self.pane(target) {
             pane.scroll(whole);
         }
+        // What's under the pointer scrolled.
+        self.terminal_hover(target, e.position, e.modifiers.control, cx);
         cx.notify();
+    }
+
+    /// The pointer moved over a terminal (or Ctrl changed while it is over
+    /// one): with Ctrl held, underline the link under it, as Ctrl+click
+    /// would open it.
+    pub fn terminal_hover(
+        &mut self,
+        target: PaneTarget,
+        position: Point<Pixels>,
+        ctrl: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.pointer_pane = Some(target);
+        let link = if ctrl && self.drag.is_none() {
+            self.link_under(target, position)
+                .map(|(row, cols)| (target, row, cols))
+        } else {
+            None
+        };
+        if link != self.link_hover {
+            self.link_hover = link;
+            cx.notify();
+        }
+    }
+
+    /// The pointer left a terminal.
+    fn terminal_leave(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
+        if self.pointer_pane == Some(target) {
+            self.pointer_pane = None;
+        }
+        if self
+            .link_hover
+            .as_ref()
+            .is_some_and(|(t, _, _)| *t == target)
+        {
+            self.link_hover = None;
+            cx.notify();
+        }
+    }
+
+    /// The viewport row and columns of the link at `position` in a terminal.
+    fn link_under(
+        &self,
+        target: PaneTarget,
+        position: Point<Pixels>,
+    ) -> Option<(usize, std::ops::Range<usize>)> {
+        let bounds = self.bounds.of(target)?;
+        if !bounds.contains(&position) {
+            return None;
+        }
+        let metrics = self.metrics.as_ref()?;
+        let pane = self.pane(target)?;
+        let (col, row) = metrics.cell_at(bounds, position, pane.size());
+        pane.url_span_at(col, row).map(|cols| (row, cols))
     }
 }
 

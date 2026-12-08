@@ -536,6 +536,36 @@ impl PtyPane {
         find_url_at(&line_chars, col)
     }
 
+    /// The columns of viewport row `row` taken by the link [`Self::url_at`]
+    /// finds at `(col, row)`: an OSC 8 hyperlink's run of cells, or a plain
+    /// URL's text. For drawing the link under the pointer.
+    pub fn url_span_at(&self, col: usize, row: usize) -> Option<std::ops::Range<usize>> {
+        let term = self.term.lock().ok()?;
+        let grid = term.grid();
+        let display_offset = grid.display_offset();
+        if row >= term.screen_lines() || col >= term.columns() {
+            return None;
+        }
+        let cols = term.columns();
+        let at = |c: usize| &grid[viewport_to_point(display_offset, Point::new(row, Column(c)))];
+        if let Some(link) = at(col).hyperlink()
+            && !link.uri().is_empty()
+        {
+            let same = |c: usize| at(c).hyperlink().as_ref() == Some(&link);
+            let mut start = col;
+            while start > 0 && same(start - 1) {
+                start -= 1;
+            }
+            let mut end = col + 1;
+            while end < cols && same(end) {
+                end += 1;
+            }
+            return Some(start..end);
+        }
+        let line_chars: Vec<char> = (0..cols).map(|c| at(c).c).collect();
+        find_url_span(&line_chars, col).map(|(span, _)| span)
+    }
+
     /// Collect every URL visible in this pane's grid plus full scrollback,
     /// newest first, deduped by URL string. Cells with an OSC 8 hyperlink are
     /// recorded by their URI; plain-text URLs on each row are extracted with
@@ -886,6 +916,11 @@ fn scan_line(chars: &[char]) -> Vec<String> {
 }
 
 fn find_url_at(chars: &[char], col: usize) -> Option<String> {
+    find_url_span(chars, col).map(|(_, url)| url)
+}
+
+/// The URL [`find_url_at`] finds at `col`, and the columns it spans.
+fn find_url_span(chars: &[char], col: usize) -> Option<(std::ops::Range<usize>, String)> {
     if col >= chars.len() || !is_url_char(chars[col]) {
         return None;
     }
@@ -902,7 +937,9 @@ fn find_url_at(chars: &[char], col: usize) -> Option<String> {
     let candidate = candidate.trim_end_matches(['.', ',', ')', ']', '>']);
     for scheme in &["https://", "http://", "ftp://"] {
         if let Some(pos) = candidate.find(scheme) {
-            return Some(candidate[pos..].to_string());
+            // URL characters are ASCII: byte offsets are columns.
+            let url = &candidate[pos..];
+            return Some((start + pos..start + pos + url.len(), url.to_string()));
         }
     }
     None
@@ -952,6 +989,21 @@ mod tests {
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    /// The span of a plain URL is the URL's own columns: not the brackets
+    /// or punctuation around it, which the click doesn't open either.
+    #[test]
+    fn a_plain_url_spans_only_its_own_columns() {
+        let line = chars("see (https://example.com/a?b=1). ok");
+        for col in [5, 10, 30] {
+            let (span, url) = find_url_span(&line, col).unwrap();
+            assert_eq!(url, "https://example.com/a?b=1");
+            assert_eq!(span, 5..30);
+            assert_eq!(line[span].iter().collect::<String>(), url);
+        }
+        assert_eq!(find_url_span(&line, 0), None);
+        assert_eq!(find_url_span(&line, 33), None);
     }
 
     /// The program's OSC 52 copies, as each kind of program writes them:

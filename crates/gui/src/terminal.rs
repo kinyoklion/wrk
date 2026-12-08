@@ -9,6 +9,7 @@
 //! default background is left transparent, so the panel's glass shows through.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -116,6 +117,9 @@ pub struct TermPaint {
     pub bounds_out: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Text drawn dimmed (an exited agent's last screen).
     pub faded: bool,
+    /// The link under the pointer while Ctrl is held (a row and its
+    /// columns), underlined: Ctrl+click opens it.
+    pub link: Option<(usize, Range<usize>)>,
 }
 
 pub fn terminal_element(paint: TermPaint) -> impl IntoElement {
@@ -219,6 +223,18 @@ fn paint_grid(paint: &TermPaint, bounds: Bounds<Pixels>, window: &mut Window, cx
     let cell_origin =
         |col: usize, row: usize| point(origin.x + cw * col as f32, origin.y + lh * row as f32);
 
+    let style_at = |row: usize, col: usize, cell: &SnapCell| {
+        let mut style = style_of(cell, colors, &snap.palette, paint.faded);
+        if paint
+            .link
+            .as_ref()
+            .is_some_and(|(r, cols)| *r == row && cols.contains(&col))
+        {
+            style.underline = true;
+        }
+        style
+    };
+
     for (row, cells) in snap.rows.iter().enumerate() {
         // Backgrounds, merged into runs.
         let mut col = 0;
@@ -258,7 +274,7 @@ fn paint_grid(paint: &TermPaint, bounds: Bounds<Pixels>, window: &mut Window, cx
                 col += 1;
                 continue;
             }
-            let style = style_of(cell, colors, &snap.palette, paint.faded);
+            let style = style_at(row, col, cell);
             if cell.c == ' ' && !style.underline && !style.strike {
                 col += 1;
                 continue;
@@ -304,7 +320,7 @@ fn paint_grid(paint: &TermPaint, bounds: Bounds<Pixels>, window: &mut Window, cx
                             | CellFlags::HIDDEN,
                     )
                     || is_block_char(c.c)
-                    || style_of(c, colors, &snap.palette, paint.faded) != style
+                    || style_at(row, col, c) != style
                 {
                     break;
                 }
