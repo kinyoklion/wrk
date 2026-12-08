@@ -36,3 +36,32 @@ jobs:
 
       - name: Test
         run: cargo test --locked --verbose
+
+  gui:
+    name: wrk-gui clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config cmake clang \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # wrk-gui is a workspace member but not a default one, so the job above
+      # (and a plain `cargo build`) skips it and needs no GUI libraries.
+      - name: Clippy
+        run: cargo clippy -p wrk-gui --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test -p wrk-gui --locked

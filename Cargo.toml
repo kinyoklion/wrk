@@ -43,7 +43,7 @@ tempfile = { workspace = true }
 # "." and writes CHANGELOG.md here — keeps working unchanged. The rendering
 # library and standalone viewer live as additional workspace members.
 [workspace]
-members = ["crates/markdown", "crates/viewer", "crates/plugin", "crates/claude-plugin"]
+members = ["crates/markdown", "crates/viewer", "crates/plugin", "crates/claude-plugin", "crates/gui"]
 # wrk is the root package, so bare `cargo build`/`test`/`clippy` (no --workspace)
 # would otherwise touch only wrk and silently skip the new crates — including in
 # CI, which runs those bare commands. Listing every member as a default keeps the
@@ -78,3 +78,10 @@ wrk-markdown = { path = "crates/markdown", default-features = false }
 wrk-plugin = { path = "crates/plugin" }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
+
+[patch.crates-io]
+# gpui 0.2.2 always depends on gpui_http_client, which brings in a full HTTP
+# stack (reqwest, hyper, rustls) only so `img()` can fetch images from URLs.
+# wrk-gui never does, so it gets a stand-in with gpui's types and no client.
+# See crates/gui/vendor/gpui_http_client/src/lib.rs.
+gpui_http_client = { path = "crates/gui/vendor/gpui_http_client" }

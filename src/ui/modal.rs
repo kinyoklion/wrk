@@ -502,6 +502,11 @@ impl ClaudeTabPickerModal {
         self.notice = None;
     }
 
+    /// The status line under the list, if any (see [`Self::set_notice`]).
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     pub fn set_notice(&mut self, notice: Option<String>) {
         self.notice = notice;
     }

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Smoked-glass body, as crabcalc's. -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#15191E"/>
+  <!-- The sidebar rail: denser glass down the left. -->
+  <path d="M34 8h10v112H34a26 26 0 0 1-26-26V34A26 26 0 0 1 34 8z" fill="#fff" fill-opacity="0.07"/>
+  <!-- A faint glass edge so the body holds up on dark panels. -->
+  <rect x="9" y="9" width="110" height="110" rx="25" fill="none" stroke="#fff" stroke-opacity="0.14" stroke-width="2"/>
+  <!-- Session dots in the three ribbon inks: ready, working, needs you. -->
+  <circle cx="26" cy="40" r="5" fill="#6FC594"/>
+  <circle cx="26" cy="60" r="5" fill="#E7B04B"/>
+  <circle cx="26" cy="80" r="5" fill="#FF6F7A"/>
+  <!-- The terminal: a prompt and a cursor. -->
+  <path d="M58 48l14 12-14 12" fill="none" stroke="#F2F2EE" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="78" y="68" width="24" height="7" rx="3.5" fill="#F2F2EE"/>
+</svg>

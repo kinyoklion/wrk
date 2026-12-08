@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -91,6 +92,9 @@ pub struct PtyPane {
     /// reader thread. Used by the sidebar to infer "waiting for input"
     /// (no output for a while).
     last_output: Arc<Mutex<Instant>>,
+    /// Bumped by the reader thread on every chunk of output, so a frontend that
+    /// repaints on demand (the GUI) can tell a pane changed without locking it.
+    output_gen: Arc<AtomicU64>,
     rows: u16,
     cols: u16,
 }
@@ -131,6 +135,8 @@ impl PtyPane {
 
         let last_output = Arc::new(Mutex::new(Instant::now()));
         let last_output_for_reader = Arc::clone(&last_output);
+        let output_gen = Arc::new(AtomicU64::new(0));
+        let output_gen_for_reader = Arc::clone(&output_gen);
         let term_for_reader = Arc::clone(&term);
         let reader_thread = thread::spawn(move || {
             let mut parser: Processor<StdSyncHandler> = Processor::new();
@@ -145,6 +151,7 @@ impl PtyPane {
                         if let Ok(mut t) = term_for_reader.lock() {
                             parser.advance(&mut *t, &buf[..n]);
                         }
+                        output_gen_for_reader.fetch_add(1, Ordering::Release);
                     }
                     Err(_) => break,
                 }
@@ -158,9 +165,130 @@ impl PtyPane {
             copied,
             reader_thread: Some(reader_thread),
             last_output,
+            output_gen,
             rows,
             cols,
         })
+    }
+
+    /// A counter the reader bumps on every chunk of output (see
+    /// [`PtyPane::snapshot`]). Equal values mean nothing new arrived.
+    pub fn output_generation(&self) -> u64 {
+        self.output_gen.load(Ordering::Acquire)
+    }
+
+    /// The pane's size in cells, `(rows, cols)`.
+    pub fn size(&self) -> (u16, u16) {
+        (self.rows, self.cols)
+    }
+
+    /// A copy of what the viewport shows, for a frontend that paints cells
+    /// itself (the GUI). Wide-character spacers are kept as cells with
+    /// [`Flags::WIDE_CHAR_SPACER`] so columns stay aligned.
+    pub fn snapshot(&self) -> GridSnapshot {
+        let Ok(term) = self.term.lock() else {
+            return GridSnapshot::default();
+        };
+        let content = term.renderable_content();
+        let cols = term.columns();
+        let lines = term.screen_lines();
+        let display_offset = content.display_offset;
+        let selection = content.selection;
+        let blank = SnapCell {
+            c: ' ',
+            zerowidth: None,
+            fg: VteColor::Named(NamedColor::Foreground),
+            bg: VteColor::Named(NamedColor::Background),
+            flags: Flags::empty(),
+            selected: false,
+            hyperlink: false,
+        };
+        let mut rows = vec![vec![blank.clone(); cols]; lines];
+        for indexed in content.display_iter {
+            let line = indexed.point.line.0 + display_offset as i32;
+            let col = indexed.point.column.0;
+            if line < 0 || line as usize >= lines || col >= cols {
+                continue;
+            }
+            let cell = indexed.cell;
+            rows[line as usize][col] = SnapCell {
+                c: if cell.c.is_control() { ' ' } else { cell.c },
+                zerowidth: cell
+                    .zerowidth()
+                    .filter(|zw| !zw.is_empty())
+                    .map(|zw| zw.iter().collect::<String>().into_boxed_str()),
+                fg: cell.fg,
+                bg: cell.bg,
+                flags: cell.flags,
+                selected: selection
+                    .as_ref()
+                    .is_some_and(|r| r.contains(indexed.point)),
+                hyperlink: cell.hyperlink().is_some(),
+            };
+        }
+        let cursor = (content.cursor.shape != alacritty_terminal::vte::ansi::CursorShape::Hidden
+            && display_offset == 0)
+            .then(|| {
+                let p = content.cursor.point;
+                SnapCursor {
+                    col: p.column.0,
+                    row: p.line.0.max(0) as usize,
+                    shape: match content.cursor.shape {
+                        alacritty_terminal::vte::ansi::CursorShape::Underline => {
+                            CursorKind::Underline
+                        }
+                        alacritty_terminal::vte::ansi::CursorShape::Beam => CursorKind::Beam,
+                        alacritty_terminal::vte::ansi::CursorShape::HollowBlock => {
+                            CursorKind::Hollow
+                        }
+                        _ => CursorKind::Block,
+                    },
+                }
+            });
+        let mut palette = [None; 16];
+        for (i, slot) in palette.iter_mut().enumerate() {
+            *slot = term.colors()[i].map(|c| (c.r, c.g, c.b));
+        }
+        GridSnapshot {
+            cols,
+            rows,
+            cursor,
+            display_offset,
+            history: term.grid().history_size(),
+            palette,
+        }
+    }
+
+    /// Like [`PtyPane::selection_anchor`], but selecting whole words
+    /// (`semantic`, a double click) or whole lines (a triple click).
+    pub fn selection_anchor_by(&self, col: usize, row: usize, by: SelectBy) {
+        let Ok(mut term) = self.term.lock() else {
+            return;
+        };
+        if row >= term.screen_lines() || col >= term.columns() {
+            return;
+        }
+        let display_offset = term.grid().display_offset();
+        let point = viewport_to_point(display_offset, Point::new(row, Column(col)));
+        let kind = match by {
+            SelectBy::Cell => SelectionType::Simple,
+            SelectBy::Word => SelectionType::Semantic,
+            SelectBy::Line => SelectionType::Lines,
+        };
+        let mut selection = Selection::new(kind, point, Side::Left);
+        if by != SelectBy::Cell {
+            selection.update(point, Side::Right);
+        }
+        term.selection = Some(selection);
+    }
+
+    /// Scroll so the viewport starts `offset` lines up into the scrollback
+    /// (0 is the live screen), as a scrollbar sets it.
+    pub fn scroll_to_offset(&self, offset: usize) {
+        if let Ok(mut t) = self.term.lock() {
+            let current = t.grid().display_offset() as i32;
+            t.scroll_display(Scroll::Delta(offset as i32 - current));
+        }
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
@@ -528,6 +656,62 @@ impl Drop for PtyPane {
             let _ = h.join();
         }
     }
+}
+
+pub use alacritty_terminal::term::cell::Flags as CellFlags;
+pub use vte::ansi::{Color as TermColor, NamedColor as TermNamedColor};
+
+/// What a pane's viewport shows, copied out of the terminal (see
+/// [`PtyPane::snapshot`]).
+#[derive(Debug, Clone, Default)]
+pub struct GridSnapshot {
+    pub cols: usize,
+    /// One row per screen line, `cols` cells each.
+    pub rows: Vec<Vec<SnapCell>>,
+    /// The cursor, when it is visible on the live screen.
+    pub cursor: Option<SnapCursor>,
+    /// How far the viewport is scrolled back into the scrollback.
+    pub display_offset: usize,
+    /// Lines of scrollback above the screen.
+    pub history: usize,
+    /// The 16 ANSI colours the program set itself (OSC 4), if it did.
+    pub palette: [Option<(u8, u8, u8)>; 16],
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapCell {
+    pub c: char,
+    /// Combining marks drawn with `c`.
+    pub zerowidth: Option<Box<str>>,
+    pub fg: VteColor,
+    pub bg: VteColor,
+    pub flags: Flags,
+    pub selected: bool,
+    /// The cell is part of an OSC 8 hyperlink.
+    pub hyperlink: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapCursor {
+    pub col: usize,
+    pub row: usize,
+    pub shape: CursorKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorKind {
+    Block,
+    Hollow,
+    Underline,
+    Beam,
+}
+
+/// What a selection grows by (see [`PtyPane::selection_anchor_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectBy {
+    Cell,
+    Word,
+    Line,
 }
 
 /// Renders the alacritty grid into a Ratatui buffer.

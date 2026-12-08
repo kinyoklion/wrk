@@ -12,7 +12,12 @@ A Cargo workspace. The `wrk` package keeps its manifest and `src/` at the repo
 root (so the synthase release tooling, configured against path `.`, and the
 root `CHANGELOG.md` keep working); the other members live under `crates/`:
 
-- root (`./`) — `wrk` binary, the TUI.
+- root (`./`) — the `wrk` library (`src/lib.rs`: `App` and everything it
+  drives) plus the thin `wrk` binary (`src/main.rs` → `wrk::run_cli()`), the TUI.
+- `crates/gui` — `wrk-gui` binary: a GPUI desktop window over the same `App`
+  (see Desktop window below). A workspace member but **not** a default member:
+  plain `cargo build`/`test`/`clippy` skip it, so the TUI needs no GUI system
+  libraries; build it with `-p wrk-gui` (the dev shell has the libraries).
 - `crates/markdown` — `wrk-markdown` library: CommonMark/GFM → a `RenderedDoc`
   (a `Vec<MdBlock>` of `Text` runs + `ImageRef`s) plus a scrollable
   `MarkdownView` widget. `highlight` feature (default, syntect via pure-Rust
@@ -51,13 +56,17 @@ cargo test <name>                 # single test, e.g. `cargo test round_trip_wit
 cargo test -- --nocapture         # show println! during tests
 cargo clippy --all-targets        # lint
 cargo fmt                         # format
+cargo build -p wrk-gui            # the desktop window (needs `nix develop`'s GUI libraries)
+cargo test -p wrk-gui             # its tests
+packaging/build-packages.sh       # .deb + .rpm in Debian/Fedora containers → dist/
+nix build .#wrk-gui               # the Nix package (wrapped with its runtime libraries)
 ```
 
 CLI subcommands (also documented in `README.md`): `wrk`, `wrk ls`, `wrk add <path> [--name N]`, `wrk rm <name>`, `wrk install-hooks`, `wrk uninstall-hooks`, `wrk api …` (widgets/scripts; see `docs/widgets.md`).
 
 ## Architecture
 
-### Top-level App state (`src/main.rs`)
+### Top-level App state (`src/lib.rs`)
 
 `App` owns everything: the loaded `ProjectStore`, `Settings`, the projects sidebar, the focus state, and a `HashMap<String, ProjectSession>` keyed by project name. **Sessions are kept alive across project switches** — switching projects just changes `active_project_name` and `focus`; the inactive PTYs continue running with their grids intact. `open_selected` only spawns a PTY if the entry is missing or its child has died.
 
@@ -174,6 +183,47 @@ The review is a **full-screen overlay** (`App.review: Option<ReviewSession>`), m
 **Mouse.** Like `MarkdownViewState::image_at`, the renderer records what it drew for hit-testing: `draw_review` resets `ReviewSession.hits` (`ReviewHitMap`) each frame and fills in the file-list pane/inner rects, the diff pane and body rects, `diff_rows` (one `DiffRowHit` per drawn body row — `Line(visual_line)` or `Comment{line, side}`, built in parallel with the display list by `build_diff_lines`), and `side_split` (the `│` column). `ReviewSession::hit_test` maps `(col,row)` through it; `click` focuses the pane and selects the file / moves the cursor (side by column, or an inline comment's own side) / reveals a gap; `wheel` steps the file selection or moves the diff cursor depending on what's under the pointer (the focused pane when neither), without changing focus. Both are inert while the comment editor is open (except wheel over the diff). The file list keeps a persistent `file_scroll` that only moves enough to keep the selection visible, so clicking a visible row never shifts the list.
 
 **Flow & reporting.** `wrk review` is a real clap subcommand (`ReviewAction::Start { target } | End`, not a raw arg vec) so `wrk review start --help` prints help and a `target` beginning with `-` is rejected before anything opens. `wrk review start [target]` (`cmd_review`) sends `Request::Review(Start)` (tab=`WRK_TAB`, project=`WRK_PROJECT`, `cwd`=`current_dir()`); `handle_review_request` resolves the repo root from `cwd` and builds the diff, opening the overlay. Comments are **pulled**, not pushed (there's no supported channel into a live Claude session): on every edit `App::persist_review_comments` mirrors them to `runtime_dir()/review/<key>.json` (`key` = `<pid>-<WRK_TAB else project>` — pid-prefixed so concurrent instances don't share a file and a new instance never reads a dead predecessor's mirror, since `WRK_TAB` like `tab0` repeats per process; `review_mirror_key`/`review_env_key`, `review::write/read/remove_mirror`). `wrk review end` reads that file, prints the comments as markdown (`format_review_comments`) for Claude to ingest, and sends `Request::Review(End)` (closes the overlay, removes the mirror). The `start-local-review` (model-invocable — the agent inspects git and picks the target) and `end-local-review` (`!`wrk review end`` injection) skills wrap the two subcommands.
+
+### Desktop window (`crates/gui`, `src/frontend.rs`)
+
+Design: `docs/gui.md`. The GUI is a second frontend over the same `App`, not a
+reimplementation. `wrk::frontend` is the seam: `Runtime` (`start` binds the IPC
+socket and file watcher; `before_draw`/`after_draw`/`after_input` are the TUI
+event loop's per-tick steps, which `event_loop` itself now calls, so both
+frontends tick identically) plus thin wrappers over `App` internals the GUI
+needs. Keys go through the TUI's own `handle_key`: `keys::to_key_event`
+turns a GPUI `Keystroke` into a crossterm `KeyEvent`, so every binding, modal
+and passthrough rule is shared; the GUI adds only window keys (Ctrl+Shift+C/V,
+Ctrl+,, Ctrl+=/-/0, Shift+PgUp/PgDn). `wrk-gui` with a subcommand is the wrk
+CLI (`run_cli_with(run_window)`), so the `$WRK_BIN hook …` it exports works.
+The clipboard goes through `frontend::set_clipboard_sink` (falls back to OSC
+52 in the TUI). A 16 ms GPUI timer runs `Workspace::tick`, which sizes PTYs
+from where the terminals were last painted (`PaneBounds`, cleared each render
+so an undrawn pane has none) and repaints on output (`PtyPane::output_generation`).
+
+Terminals are painted from `PtyPane::snapshot()` (a `GridSnapshot` copied out
+of alacritty under the lock) by `terminal.rs`: ASCII runs shaped at a forced
+cell width, box/block characters drawn as geometry. Documents are typeset
+natively (`document.rs`: pulldown-cmark → blocks; syntect via
+`wrk_markdown::highlight_colored`; images and carcimaid diagrams rasterized
+through `wrk_markdown::load_image`). A `Picture` is re-made at the pixel width
+it is shown at (`Picture::at`), because GPUI shrinks textures without mipmaps
+and a diagram's hairlines vanish; vector pictures stop shrinking at
+`MIN_VECTOR_SCALE` and scroll sideways instead. Look: crabcalc's (fonts in
+`assets/fonts`), with per-panel glass (`theme.rs`: `Panel`, `Glass`,
+`Preset`) stored in `~/.config/wrk/gui.toml` (`config.rs`). The review overlay
+and image viewer are opaque (`panel_solid`): they cover the workspace.
+
+**Running it headless** (no display, e.g. on the wrk-vm host): Xvfb shows a
+black window (GPUI's X11 path never presents there), so use a headless
+Wayland compositor — `WLR_BACKENDS=headless WLR_RENDERER=pixman sway` with a
+short `XDG_RUNTIME_DIR` (Unix socket paths cap at 108 bytes), Mesa's lavapipe
+(`VK_ICD_FILENAMES=<mesa>/share/vulkan/icd.d/lvp_icd.x86_64.json`), `grim`
+for screenshots and `wtype` for keys. Start a long-lived `wtype -s <ms> -k F24`
+*before* the GUI: the headless seat has no keyboard, and GPUI only takes keys
+if one exists when it starts. Synthetic pointer/wheel input doesn't reach
+clients there. Point `XDG_CONFIG_HOME`/`XDG_STATE_HOME` at a scratch dir so it
+never touches the real `projects.toml` or launches your plugins.
 
 ## Conventions
 
