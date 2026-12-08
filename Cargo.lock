@@ -842,8 +842,8 @@ dependencies = [
 
 [[package]]
 name = "carcimaid"
-version = "0.1.5"
-source = "git+https://github.com/kinyoklion/carcimaid.git?tag=carcimaid-v0.1.5#1b3fe3f1831219ac33bd3f92ca37dea91e691a30"
+version = "0.1.6"
+source = "git+https://github.com/kinyoklion/carcimaid.git?tag=carcimaid-v0.1.6#7675d8eb7960cd8b30730d06b4f3a1dfa7387e27"
 dependencies = [
  "dagre",
  "roughr",
@@ -5096,8 +5096,8 @@ dependencies = [
 
 [[package]]
 name = "roughr"
-version = "0.1.5"
-source = "git+https://github.com/kinyoklion/carcimaid.git?tag=carcimaid-v0.1.5#1b3fe3f1831219ac33bd3f92ca37dea91e691a30"
+version = "0.1.6"
+source = "git+https://github.com/kinyoklion/carcimaid.git?tag=carcimaid-v0.1.6#7675d8eb7960cd8b30730d06b4f3a1dfa7387e27"
 
 [[package]]
 name = "roxmltree"
