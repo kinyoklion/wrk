@@ -18,6 +18,7 @@ mod overlay;
 mod panes;
 mod platform;
 mod review;
+mod scroll;
 mod shortcuts;
 mod sidebar;
 mod terminal;

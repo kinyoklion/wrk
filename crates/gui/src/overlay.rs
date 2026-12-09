@@ -120,7 +120,7 @@ impl Workspace {
                         ),
                 )
                 .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
-                    let dy = match e.delta {
+                    let dy = match crate::scroll::wheel(e.delta) {
                         ScrollDelta::Lines(p) => p.y,
                         ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
                     };

@@ -112,6 +112,10 @@ pub struct GuiConfig {
     /// How strongly the desktop behind see-through panels is blurred, 0–1.
     /// macOS draws it; elsewhere the compositor decides and this is unused.
     pub blur: f32,
+    /// How far the wheel scrolls everywhere in the window: 1 is three lines a
+    /// notch on every platform. A Mac's plain wheel is evened out first (see
+    /// `scroll.rs`).
+    pub scroll_sensitivity: f32,
 }
 
 impl Default for GuiConfig {
@@ -128,6 +132,7 @@ impl Default for GuiConfig {
             shortcuts: Shortcuts::default(),
             option_as_alt: OptionAsAlt::default(),
             blur: 0.35,
+            scroll_sensitivity: 1.0,
         }
     }
 }
@@ -162,6 +167,19 @@ impl GuiConfig {
 
     pub fn font_size(&self) -> f32 {
         self.terminal_font_size.clamp(8.0, 32.0)
+    }
+
+    /// [`Self::scroll_sensitivity`], kept in a range that still scrolls.
+    pub fn scroll_sensitivity(&self) -> f32 {
+        let s = self.scroll_sensitivity;
+        if s.is_finite() {
+            s.clamp(
+                crate::scroll::MIN_SENSITIVITY,
+                crate::scroll::MAX_SENSITIVITY,
+            )
+        } else {
+            1.0
+        }
     }
 
     /// The blur radius in points for [`Self::blur`].
@@ -281,5 +299,15 @@ mod tests {
                 frost: 0.0
             }
         );
+    }
+
+    #[test]
+    fn scroll_sensitivity() {
+        let config: GuiConfig = toml::from_str("").unwrap();
+        assert_eq!(config.scroll_sensitivity(), 1.0);
+        let config: GuiConfig = toml::from_str("scroll_sensitivity = 0\n").unwrap();
+        assert_eq!(config.scroll_sensitivity(), crate::scroll::MIN_SENSITIVITY);
+        let config: GuiConfig = toml::from_str("scroll_sensitivity = 2.5\n").unwrap();
+        assert_eq!(config.scroll_sensitivity(), 2.5);
     }
 }
