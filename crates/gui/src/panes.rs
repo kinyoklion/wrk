@@ -79,21 +79,11 @@ impl Workspace {
             .map(|row| match (agent_pane, shell_pane) {
                 (Some(agent), Some(shell)) => row
                     .child(div().h_full().w(relative(pct)).flex().child(agent))
+                    .child(div().h_full().flex_1().min_w_0().flex().child(shell))
+                    // Last, so it is above both terminals.
                     .child(
-                        div()
-                            .id("split")
-                            .w(px(5.0))
-                            .ml(px(-2.0))
-                            .mr(px(-3.0))
-                            .h_full()
-                            .flex()
-                            .justify_center()
-                            .cursor_col_resize()
-                            .child(div().w(px(1.0)).h_full().bg(if split_drag {
-                                theme.edge_focus
-                            } else {
-                                theme.edge
-                            }))
+                        crate::chrome::resize_handle("split", split_drag, theme)
+                            .left(relative(pct))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -101,8 +91,7 @@ impl Workspace {
                                     this.drag = Some(Drag::Split);
                                 }),
                             ),
-                    )
-                    .child(div().h_full().flex_1().min_w_0().flex().child(shell)),
+                    ),
                 (Some(only), None) | (None, Some(only)) => row.child(only),
                 (None, None) => row,
             });

@@ -776,15 +776,19 @@ impl Render for Workspace {
         let decorations = window.window_decorations();
 
         let body = div()
+            .relative()
             .flex()
             .flex_row()
             .flex_1()
             .min_h_0()
             .when(!self.app.sidebar_hidden, |row| {
                 row.child(self.render_sidebar(&theme, cx))
-                    .child(self.render_sidebar_edge(&theme, cx))
             })
-            .child(self.render_main(&theme, window, cx));
+            .child(self.render_main(&theme, window, cx))
+            // Last, so it is above the sidebar and the panes.
+            .when(!self.app.sidebar_hidden, |row| {
+                row.child(self.render_sidebar_edge(&theme, cx))
+            });
 
         crate::shortcuts::on_actions(div().id("workspace"), cx)
             .key_context("Workspace")

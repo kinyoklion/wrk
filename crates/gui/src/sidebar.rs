@@ -432,22 +432,13 @@ impl Workspace {
             .unwrap_or(ProjectStatus::None)
     }
 
+    /// The sidebar's right edge, to drag: placed over the boundary as the
+    /// body row's last child (see [`crate::chrome::resize_handle`]).
     pub fn render_sidebar_edge(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let dragging = matches!(self.drag, Some(Drag::SidebarEdge));
-        div()
-            .id("sidebar-edge")
-            .w(px(5.0))
-            .ml(px(-2.0))
-            .mr(px(-3.0))
-            .h_full()
-            .flex()
-            .justify_center()
-            .cursor_col_resize()
-            .child(div().w(px(1.0)).h_full().bg(if dragging {
-                theme.edge_focus
-            } else {
-                theme.edge
-            }))
+        let width = f32::from(self.app.sidebar_width.max(wrk::SIDEBAR_MIN_WIDTH)) * SIDEBAR_COLUMN;
+        crate::chrome::resize_handle("sidebar-edge", dragging, theme)
+            .left(px(width))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
