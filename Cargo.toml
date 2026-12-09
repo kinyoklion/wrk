@@ -10,6 +10,7 @@ name = "wrk"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 alacritty_terminal = "0.26"
 vte = { version = "0.15", default-features = false, features = ["std", "ansi"] }
 portable-pty = "0.9"

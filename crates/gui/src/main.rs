@@ -6,14 +6,19 @@
 //! See docs/gui.md for the design.
 
 mod chrome;
+mod commands;
 mod config;
 mod dialogs;
 mod document;
 mod keys;
+#[cfg(target_os = "macos")]
+mod macos;
 mod menu;
 mod overlay;
 mod panes;
+mod platform;
 mod review;
+mod shortcuts;
 mod sidebar;
 mod terminal;
 mod theme;
@@ -85,12 +90,65 @@ impl AssetSource for Assets {
     }
 }
 
+/// Where macOS's window buttons sit: inside wrk's 44 pt header, centred on
+/// it. `chrome::TRAFFIC_LIGHTS_WIDTH` leaves them room.
+const TRAFFIC_LIGHTS: gpui::Point<gpui::Pixels> = point(px(14.0), px(15.0));
+
+/// The macOS app icon (Apple's icon grid; `wrk.svg` is the Linux one).
+#[cfg(target_os = "macos")]
+const MACOS_ICON: &[u8] = include_bytes!("../assets/wrk-macos.svg");
+
+/// The Dock icon, rasterized at launch: a source install has no bundle and so
+/// no `.icns`.
+#[cfg(target_os = "macos")]
+fn app_icon_png() -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(MACOS_ICON, &usvg::Options::default()).ok()?;
+    const SIZE: u32 = 512;
+    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE)?;
+    let scale = SIZE as f32 / tree.size().width();
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().ok()
+}
+
+/// The window's first frame: the saved size, fitted to the screen, at the
+/// saved place when that is still on screen, else centred.
+fn initial_bounds(config: &config::GuiConfig, cx: &App) -> Bounds<gpui::Pixels> {
+    let width = config.window_width.max(640.0);
+    let height = config.window_height.max(420.0);
+    #[cfg(target_os = "macos")]
+    if let Some((x, y, w, h)) = macos::visible_frame() {
+        let (width, height) = (width.min(w), height.min(h));
+        let fits = |px_: f32, py: f32| {
+            px_ >= x - 1.0
+                && py >= y - 1.0
+                && px_ + width <= x + w + 1.0
+                && py + height <= y + h + 1.0
+        };
+        let origin = match (config.window_x, config.window_y) {
+            (Some(sx), Some(sy)) if fits(sx, sy) => (sx, sy),
+            _ => (x + (w - width) / 2.0, y + (h - height) / 2.0),
+        };
+        return Bounds::new(
+            point(px(origin.0), px(origin.1)),
+            size(px(width), px(height)),
+        );
+    }
+    Bounds::centered(None, size(px(width), px(height)), cx)
+}
+
 fn main() -> anyhow::Result<()> {
     wrk::run_cli_with(run_window)
 }
 
 fn run_window() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    #[cfg(target_os = "macos")]
+    macos::set_app_name(shortcuts::APP_NAME);
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         cx.text_system()
             .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
@@ -103,22 +161,23 @@ fn run_window() -> anyhow::Result<()> {
         })
         .detach();
 
+        #[cfg(target_os = "macos")]
+        {
+            macos::disable_window_tabbing();
+            if let Some(png) = app_icon_png() {
+                macos::set_app_icon(&png);
+            }
+        }
+
         let config = config::load();
-        let bounds = Bounds::centered(
-            None,
-            size(
-                px(config.window_width.max(640.0)),
-                px(config.window_height.max(420.0)),
-            ),
-            cx,
-        );
+        let bounds = initial_bounds(&config, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("wrk".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(15.0))),
+                    traffic_light_position: Some(TRAFFIC_LIGHTS),
                 }),
                 window_background: Workspace::initial_background(&config),
                 window_decorations: Some(WindowDecorations::Client),

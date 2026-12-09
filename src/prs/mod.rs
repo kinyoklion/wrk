@@ -112,15 +112,9 @@ pub struct PrStore {
 
 /// `$XDG_STATE_HOME/wrk/prs.json` (default `~/.local/state/wrk/prs.json`).
 pub fn store_path() -> PathBuf {
-    let dir = directories::ProjectDirs::from("", "", "wrk")
-        .and_then(|d| d.state_dir().map(Path::to_path_buf))
-        .unwrap_or_else(|| {
-            crate::remote::home_dir()
-                .join(".local")
-                .join("state")
-                .join("wrk")
-        });
-    dir.join("prs.json")
+    // `directories` has no state dir off Linux; the XDG rule is the same
+    // everywhere, so use it directly.
+    crate::store::xdg_dir("XDG_STATE_HOME", ".local/state").join("prs.json")
 }
 
 impl PrStore {

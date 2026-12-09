@@ -150,14 +150,22 @@ impl Workspace {
             .when(dimmed, |r| r.opacity(0.5))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.app.focus = Focus::Projects;
-                    this.app.sidebar.state.select(Some(index));
-                    if e.click_count >= 2 {
-                        wrk::frontend::open_selected(&mut this.app, this.body);
-                        this.app.refresh_sidebar();
+                cx.listener({
+                    let key = row.key();
+                    move |this, e: &MouseDownEvent, _, cx| {
+                        this.app.focus = Focus::Projects;
+                        this.app.sidebar.state.select(Some(index));
+                        if crate::platform::is_context_click(e) {
+                            // Ctrl+click on a Mac: the row's context menu.
+                            this.open_menu(row_target(key.clone()), e.position, Vec::new(), cx);
+                            return;
+                        }
+                        if e.click_count >= 2 {
+                            wrk::frontend::open_selected(&mut this.app, this.body);
+                            this.app.refresh_sidebar();
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
                 }),
             )
             .on_mouse_down(MouseButton::Right, {

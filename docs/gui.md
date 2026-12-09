@@ -116,9 +116,12 @@ The panels are **Chrome** (header and status bar), **Sidebar**, **Agent**
 (agent terminals), **Shell**, **Documents** (markdown, review) and
 **Dialogs**.
 
-The window asks the compositor to blur behind it
+On Linux the window asks the compositor to blur behind it
 (`WindowBackgroundAppearance::Blurred`) whenever any panel is see-through, and
-becomes opaque when none is. **The blur radius belongs to the compositor:**
+becomes opaque when none is. On macOS the window is transparent and wrk sets
+the blur itself, so its strength is a setting (**Blur**, `blur` in
+`gui.toml`; see `docs/gui-macos.md`). **On Linux the blur radius belongs to
+the compositor:**
 KDE does it through its blur protocol, SwayFX and Hyprland through their own
 settings. Per-panel frost is therefore the app's diffusion veil on top of that
 one blur. Where the compositor has no blur, see-through panels are plain
@@ -188,7 +191,9 @@ on smoke.
   by the core, so every binding in `[keys.global]`, every modal, the review and
   the filter behave as in the TUI. Keys that reach a pane are encoded by the
   core (`key_to_bytes`, including DECCKM).
-* GUI-only keys, which never collide with the TUI's `Alt+` set:
+* GUI-only keys, which never collide with the TUI's `Alt+` set (on macOS the
+  default *Mac* scheme replaces them, and moves wrk's own commands onto ⌘ and
+  the menu bar: see `docs/gui-macos.md`):
 
   | Keys | Action |
   | --- | --- |
@@ -200,18 +205,16 @@ on smoke.
 * **Mouse.**
   * Click a pane to focus it.
   * Drag in a terminal to select (double-click selects a word, triple-click a
-    line). Releasing copies to the primary selection, and `Ctrl+Shift+C` copies
-    to the clipboard.
+    line). Releasing copies to the primary selection (X11 and Wayland; macOS
+    has none), and `Ctrl+Shift+C` (`⌘C` on a Mac) copies to the clipboard.
   * The wheel scrolls scrollback, or goes to the program when it asked for
     mouse reporting, in which case clicks and drags are forwarded too.
     `Shift` overrides and selects.
-<<<<<<< HEAD
-  * `Ctrl+click` opens a URL. Holding `Ctrl` over one underlines it and shows
-    the pointing hand.
-=======
-  * `Ctrl+click` opens a URL.
-  * **Right-click** opens a context menu for what's under the pointer, as a
-    popover there (↑/↓ and Enter work too; Esc or a click outside closes it).
+  * `Ctrl+click` (`⌘+click` on macOS) opens a URL. Holding the modifier
+    over one underlines it and shows the pointing hand.
+  * **Right-click** (or `Ctrl+click` on macOS) opens a context menu for
+    what's under the pointer, as a popover there (↑/↓ and Enter work too; Esc
+    or a click outside closes it).
     The menus are the core's (`wrk::menu`), so the TUI has the same ones on
     its sidebar (right-click, or `m`):
     * a group heading: add a project, or create in a plugin's group; refresh
@@ -226,7 +229,6 @@ on smoke.
     A listing plugin with the `actions` capability adds its own items to its
     group, projects and sessions ("New VM", "Restart", "New session on this
     box"), run with an optional form (see the plugin guide).
->>>>>>> a55548f (feat: context menus, and plugin actions in them)
   * In a document, the wheel scrolls, a click on an image opens the viewer, and
     a click on a link opens it. A link under the pointer is underlined.
 * **Drag and drop.** Dropping files on a plugin pane offers to send them, as a
@@ -287,10 +289,13 @@ frost = 0.2
 * `packaging/build-packages.sh` builds the `.deb` and `.rpm` inside Debian
   and Fedora containers, so their binaries link against those distributions'
   libraries and not the Nix store. CI builds and uploads them on release.
+* **macOS**: a source install for now (`cargo install --path crates/gui`,
+  README); an `.app` bundle and DMG are planned (`docs/gui-macos.md`).
 
 ## Known limits
 
-* Blur strength is the compositor's, not per panel (see Glass above).
+* Blur strength is the compositor's on Linux, and one window-wide setting on
+  macOS; it is never per panel (see Glass above).
 * gpui 0.2.2 binds the keyboard only if the Wayland seat has one when the
   window opens; a keyboard plugged in later isn't seen until a restart.
 * Under Xvfb (X11 with no real display) gpui never presents a frame, so the

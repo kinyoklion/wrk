@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow};
-use directories::ProjectDirs;
+use anyhow::{Context, Result};
 use ratatui::style::Color;
 use ratatui::widgets::BorderType;
 use serde::{Deserialize, Serialize};
@@ -457,9 +456,7 @@ fn default_claude() -> Vec<String> {
 }
 
 pub fn settings_path() -> Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "wrk")
-        .ok_or_else(|| anyhow!("could not determine config directory"))?;
-    Ok(dirs.config_dir().join("settings.toml"))
+    Ok(crate::store::config_dir()?.join("settings.toml"))
 }
 
 pub fn load() -> Result<Settings> {

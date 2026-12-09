@@ -30,6 +30,20 @@ pulldown-cmark = { version = "0.13", default-features = false }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 log = "0.4"
 
+# On macOS gpui compiles its Metal shaders when the window opens instead of at
+# build time, so a source build needs only the Command Line Tools, not Xcode's
+# `metal` compiler. (A packaged .app can precompile them later.)
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+# AppKit calls gpui doesn't make: the Dock icon, the About panel, dragging the
+# window by wrk's header, an adjustable window blur, which Option key is down.
+# The same versions gpui itself uses, so nothing extra is built.
+cocoa = "0.26"
+objc = "0.2"
+raw-window-handle = "0.6"
+# Rasterizes the app icon (already built for wrk-markdown's SVG images).
+resvg = "0.45"
+
 # ---------------------------------------------------------------- packaging
 # One package, `wrk`, with both frontends: the TUI (`wrk`, `wrk-md`) and the
 # window (`wrk-gui`). Built by packaging/build-packages.sh, which compiles all

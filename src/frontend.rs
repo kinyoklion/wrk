@@ -227,6 +227,13 @@ pub fn close_active_tab(app: &mut App) {
 }
 
 /// Ask to quit (a confirmation dialog unless `confirm_quit = false`).
+/// Run a global action as its shortcut would (a menu item, a frontend's own
+/// key). Returns `false` when it didn't apply here, as the key handler would
+/// then pass the key on.
+pub fn run_global(app: &mut App, action: crate::keymap::GlobalAction, body: Rect) -> bool {
+    crate::dispatch_global_action(app, action, body)
+}
+
 pub fn request_quit(app: &mut App) {
     app.request_quit();
 }

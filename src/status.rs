@@ -91,7 +91,20 @@ impl TabStatus {
 /// A reused pid keeps its artifact around one extra generation — harmless, since
 /// the live instance uses a different pid.
 pub fn pid_is_alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    if cfg!(target_os = "linux") {
+        return Path::new(&format!("/proc/{pid}")).exists();
+    }
+    // No /proc (macOS, BSD): signal 0 checks the pid without signalling it.
+    // EPERM means it exists but belongs to someone else.
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false; // 0 would mean our own process group
+    }
+    // SAFETY: kill with signal 0 sends nothing; it only checks the pid.
+    let signalled = unsafe { libc::kill(pid, 0) } == 0;
+    signalled || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Base runtime directory for this user's wrk instance (holds the `sock/`
@@ -850,6 +863,16 @@ pub fn kimi_hooks_outdated() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pid_liveness() {
+        assert!(pid_is_alive(std::process::id()));
+        assert!(!pid_is_alive(0));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!pid_is_alive(pid));
+    }
 
     #[test]
     fn status_kind_round_trips_from_arg() {
