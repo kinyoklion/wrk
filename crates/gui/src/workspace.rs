@@ -588,6 +588,13 @@ impl Workspace {
         self.save_config();
     }
 
+    /// The settings' Slower / Faster buttons.
+    pub fn step_scroll_sensitivity(&mut self, faster: bool) {
+        self.config.scroll_sensitivity =
+            crate::scroll::step(self.config.scroll_sensitivity(), faster);
+        self.save_config();
+    }
+
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         // A sidebar filter query selected with Ctrl/Cmd+A.
         if self.app.focus == Focus::Projects
@@ -758,6 +765,7 @@ impl Render for Workspace {
         self.update_geometry(window);
         self.bounds.clear();
         self.app.refresh_sidebar();
+        crate::scroll::set_sensitivity(self.config.scroll_sensitivity());
         let decorations = window.window_decorations();
 
         let body = div()

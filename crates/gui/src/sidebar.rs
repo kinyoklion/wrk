@@ -5,6 +5,7 @@
 //! clicking off the field parks it (the query stays applied, keys go back to
 //! the list) and clicking it again resumes editing.
 
+use crate::scroll::EvenScroll;
 use gpui::{
     ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px, svg,
 };
@@ -159,7 +160,7 @@ impl Workspace {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .even_scroll_y("sidebar-rows")
                     .px(px(6.0))
                     .pb(px(10.0))
                     .children(rows)

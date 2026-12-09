@@ -607,8 +607,8 @@ impl Workspace {
             .metrics
             .as_ref()
             .map_or(18.0, |m| f32::from(m.line_height));
-        let lines = match e.delta {
-            ScrollDelta::Lines(p) => p.y * 3.0,
+        let lines = match crate::scroll::wheel(e.delta) {
+            ScrollDelta::Lines(p) => p.y,
             ScrollDelta::Pixels(p) => f32::from(p.y) / line,
         };
         self.wheel_rest += lines;

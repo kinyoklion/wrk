@@ -790,6 +790,7 @@ impl Workspace {
             })
             .overflow_y_scroll()
             .track_scroll(&scroll)
+            .map(|d| crate::scroll::even_out(d, scroll.clone()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {

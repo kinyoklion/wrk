@@ -129,6 +129,20 @@ translucent glass. Text contrast is protected the same way crabcalc protects
 it: the more see-through a panel is, the more its veil keeps text off the
 backdrop.
 
+### Scrolling
+
+A wheel notch scrolls three lines everywhere in the window: terminals,
+documents, the sidebar, the review and dialogs (`crates/gui/src/scroll.rs`).
+Platforms report wheels differently (Linux and Windows send a notch as three
+lines; a Mac sends a plain wheel, or one over VNC, as a fraction of a line
+that grows with acceleration), so `scroll::wheel` evens each event out and
+scales it by **Scrolling** in Settings (`scroll_sensitivity` in `gui.toml`,
+default `1`; Slower/Faster step 0.25–5). Trackpad pixel deltas are only
+scaled. Terminals and the image viewer read the wheel through it; gpui's own
+scroll containers scroll by the raw event, so each of ours is topped up to the
+evened-out amount (`EvenScroll::even_scroll_y`, `scroll::even_out`), and a new
+one should use them rather than plain `overflow_y_scroll`.
+
 Presets: *Solid* (everything opaque), *Glass* (crabcalc's defaults: chrome
 82% solid, terminals clearer, documents almost paper) and *Clear*.
 

@@ -6,6 +6,7 @@
 //! state a key would (the selected row, the focused field) or press the key
 //! the TUI's legend names (`y`, `n`, Enter, Esc).
 
+use crate::scroll::EvenScroll;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -104,7 +105,7 @@ fn dialog(
                         .px(px(18.0))
                         .pb(px(14.0))
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .even_scroll_y("modal-body")
                         .children(body),
                 )
                 .when_some(footer, |card, footer| {
@@ -1133,7 +1134,7 @@ impl Workspace {
                     .right(px(10.0))
                     .w(px(340.0))
                     .max_h(relative(0.9))
-                    .overflow_y_scroll()
+                    .even_scroll_y("settings")
                     .p(px(16.0))
                     .rounded(px(14.0))
                     .bg(theme.panel_solid(Panel::Dialogs))
@@ -1245,6 +1246,48 @@ impl Workspace {
                                     .text_color(theme.text_faint)
                                     .child(self.config.terminal_font.clone()),
                             )
+                            .into_any_element(),
+                    ))
+                    .child(section(
+                        "Scrolling",
+                        theme,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(text_button("scroll-slower", "Slower", theme).on_click(
+                                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.step_scroll_sensitivity(false);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        div()
+                                            .min_w(px(48.0))
+                                            .flex()
+                                            .justify_center()
+                                            .child(format!(
+                                                "{}×",
+                                                trim_number(self.config.scroll_sensitivity())
+                                            )),
+                                    )
+                                    .child(text_button("scroll-faster", "Faster", theme).on_click(
+                                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.step_scroll_sensitivity(true);
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .child(note(
+                                "How far the mouse wheel and trackpad scroll terminals, documents and lists. At 1× a wheel notch is three lines. Saved as scroll_sensitivity in gui.toml.",
+                                theme.text_faint,
+                            ))
                             .into_any_element(),
                     ))
                     .child(div().h(px(1.0)).bg(theme.popover_edge))
@@ -1366,6 +1409,12 @@ fn section(title: &'static str, theme: &Theme, body: AnyElement) -> impl IntoEle
                 .child(title),
         )
         .child(body)
+}
+
+/// `1.25` as "1.25", `2.0` as "2".
+fn trim_number(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn capitalize(s: &str) -> String {

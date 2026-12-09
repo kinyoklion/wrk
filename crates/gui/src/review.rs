@@ -5,6 +5,7 @@
 //! mouse selects files, puts the cursor on a line and side, and reveals
 //! collapsed context.
 
+use crate::scroll::EvenScroll;
 use gpui::{
     AnyElement, ClickEvent, Context, Font, FontFeatures, FontStyle, FontWeight, MouseButton,
     MouseDownEvent, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*,
@@ -176,6 +177,10 @@ impl Workspace {
             }),
         )
         .track_scroll(scroll_handle())
+        .map(|list| {
+            let handle = scroll_handle().0.borrow().base_handle.clone();
+            crate::scroll::even_out(list, handle)
+        })
         .w_full()
         .flex_1()
         .min_h_0();
@@ -256,7 +261,7 @@ impl Workspace {
                                 .w(px(280.0))
                                 .flex_shrink_0()
                                 .h_full()
-                                .overflow_y_scroll()
+                                .even_scroll_y("review-files")
                                 .p(px(6.0))
                                 .border_r_1()
                                 .border_color(theme.edge)
