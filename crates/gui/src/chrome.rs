@@ -685,6 +685,31 @@ pub fn resize_edge(position: Point<Pixels>, size: Size<Pixels>) -> Option<Resize
 }
 
 /// Shows resize cursors along the window edges when we draw our own frame.
+/// Width of a divider's grab area, centred on its 1 px line.
+pub const HANDLE_WIDTH: f32 = 8.0;
+
+/// A column-resize handle: a 1 px line in a [`HANDLE_WIDTH`] grab area. The
+/// caller places it (`.left(..)` at the boundary) as the **last** child of the
+/// `relative` row it divides, so it is drawn, and hit-tested, above the panes
+/// on both sides; a dialog or menu drawn after the row stays above it.
+pub fn resize_handle(id: &'static str, dragging: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(HANDLE_WIDTH))
+        .ml(px(-HANDLE_WIDTH / 2.0))
+        .flex()
+        .justify_center()
+        .cursor_col_resize()
+        .child(div().w(px(1.0)).h_full().bg(if dragging {
+            theme.edge_focus
+        } else {
+            theme.edge
+        }))
+}
+
 pub fn resize_handles() -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
