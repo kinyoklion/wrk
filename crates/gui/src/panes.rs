@@ -607,6 +607,14 @@ impl Workspace {
             .metrics
             .as_ref()
             .map_or(18.0, |m| f32::from(m.line_height));
+        // To tune scrolling: RUST_LOG=wrk_gui::panes=trace.
+        #[cfg(target_os = "macos")]
+        log::trace!(
+            "wheel: {:?} phase {:?} source {:?}",
+            e.delta,
+            e.touch_phase,
+            crate::macos::scroll_source()
+        );
         let lines = match crate::scroll::wheel(e.delta) {
             ScrollDelta::Lines(p) => p.y,
             ScrollDelta::Pixels(p) => f32::from(p.y) / line,
@@ -617,6 +625,7 @@ impl Workspace {
             return;
         }
         self.wheel_rest -= whole as f32;
+        log::trace!("wheel: scrolled {whole} lines");
         let _ = window;
         let reporting =
             self.pane(target).is_some_and(|p| p.mouse_mode().any()) && !e.modifiers.shift;

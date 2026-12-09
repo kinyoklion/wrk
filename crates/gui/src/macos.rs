@@ -57,6 +57,55 @@ pub fn option_keys() -> (bool, bool) {
     (flags & LEFT_OPTION != 0, flags & RIGHT_OPTION != 0)
 }
 
+/// What AppKit says about the scroll event being handled, which gpui's
+/// `ScrollWheelEvent` leaves out: a trackpad (or Magic Mouse) gesture has a
+/// `phase` while fingers are down and a `momentum` phase while it coasts; a
+/// wheel has neither, whether its deltas are precise or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollSource {
+    /// `NSEvent.phase` (an `NSEventPhase` bit set; 0 = none).
+    pub phase: u64,
+    /// `NSEvent.momentumPhase` (0 = none).
+    pub momentum: u64,
+    pub precise: bool,
+    /// The raw `scrollingDeltaY` and the line-unit `deltaY`.
+    pub delta_y: f64,
+    pub raw_delta_y: f64,
+    /// When it happened, in seconds since startup (`NSEvent.timestamp`).
+    pub timestamp: f64,
+}
+
+impl ScrollSource {
+    /// Part of a trackpad-style gesture (fingers down, or coasting after).
+    pub fn is_gesture(&self) -> bool {
+        self.phase != 0 || self.momentum != 0
+    }
+}
+
+/// [`ScrollSource`] for the event being handled, if it is a scroll.
+pub fn scroll_source() -> Option<ScrollSource> {
+    const NS_SCROLL_WHEEL: u64 = 22;
+    unsafe {
+        let event: id = msg_send![ns_app(), currentEvent];
+        if event == nil {
+            return None;
+        }
+        let kind: u64 = msg_send![event, type];
+        if kind != NS_SCROLL_WHEEL {
+            return None;
+        }
+        let precise: cocoa::base::BOOL = msg_send![event, hasPreciseScrollingDeltas];
+        Some(ScrollSource {
+            phase: msg_send![event, phase],
+            momentum: msg_send![event, momentumPhase],
+            precise: precise == cocoa::base::YES,
+            delta_y: msg_send![event, scrollingDeltaY],
+            raw_delta_y: msg_send![event, deltaY],
+            timestamp: msg_send![event, timestamp],
+        })
+    }
+}
+
 /// Before gpui starts AppKit: the name the menu bar, ⌘Tab and the About
 /// panel show for an unbundled binary (otherwise its file name, `wrk-gui`).
 /// AppKit reads `CFBundleName` from the main bundle's info dictionary, which
