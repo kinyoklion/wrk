@@ -100,23 +100,16 @@ impl Workspace {
             Command::AddProject => {
                 self.app.sidebar_hidden = false;
                 self.app.focus = Focus::Projects;
-                self.app.sidebar.filter = None;
-                self.send_key(
-                    crossterm::event::KeyCode::Char('a'),
-                    crossterm::event::KeyModifiers::NONE,
-                    cx,
-                );
+                wrk::frontend::add_project(&mut self.app);
+                self.app.refresh_sidebar();
+                cx.notify();
             }
             Command::FilterProjects => {
                 self.app.sidebar_hidden = false;
                 self.app.focus = Focus::Projects;
-                if self.app.sidebar.filter.is_none() {
-                    self.send_key(
-                        crossterm::event::KeyCode::Char('/'),
-                        crossterm::event::KeyModifiers::NONE,
-                        cx,
-                    );
-                }
+                self.app.sidebar.start_filter();
+                self.app.refresh_sidebar();
+                cx.notify();
             }
             Command::EditCopy => self.copy_selection(cx),
             Command::EditPaste => self.paste_clipboard(cx),

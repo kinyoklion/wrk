@@ -167,8 +167,11 @@ on smoke.
 * **Sidebar.** This is the TUI's tree: group headings, projects, and their
   sessions beneath with status dots, ▤ for documents, and ⇡ for PRs. A click
   selects, a double-click (or Enter) opens, and a right-click opens the row's
-  context menu (see Input). The filter field is the TUI's `/` filter. The right
-  edge drags to resize, and `Alt+b` hides the sidebar.
+  context menu (see Input). The filter field is the TUI's `/` filter, with
+  Ctrl/Cmd+A, copy and paste; clicking off it parks the query (still applied,
+  keys back to the list) and × clears it. The `+` beside it, and the one on the
+  `local` heading, add a project; a plugin heading's `+` opens its create form.
+  The right edge drags to resize, and `Alt+b` hides the sidebar.
 * **Tab chips.** The shown project's tabs with their status dots. Click a chip
   to switch, middle-click to close, or click `+` for a new tab (the TUI's
   picker). The chips are always visible in the GUI, since there is room.

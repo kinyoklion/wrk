@@ -1,16 +1,17 @@
 //! The sidebar: the TUI's tree of groups, projects and their sessions, built by
 //! the core (`app.sidebar.rows`) and drawn here. A click selects a row (and
-//! gives the sidebar the keyboard, so `a`, `d`, `u`, `/` and Enter work as in
-//! the TUI); a double click opens it. The filter is the TUI's `/` filter.
+//! gives the sidebar the keyboard, so `+`, `d`, `u`, `/` and Enter work as in
+//! the TUI); a double click opens it. The filter is the TUI's `/` filter;
+//! clicking off the field parks it (the query stays applied, keys go back to
+//! the list) and clicking it again resumes editing.
 
-use crossterm::event::{KeyCode, KeyModifiers};
 use gpui::{
     ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px, svg,
 };
 use wrk::pane::Focus;
-use wrk::ui::projects::{ProjectStatus, SessionKind, SidebarRow};
+use wrk::ui::projects::{ProjectStatus, SessionKind, SidebarGroup, SidebarRow};
 
-use crate::chrome::{icon_button, status_dot, urgency_ink};
+use crate::chrome::{icon_button, status_dot, tooltip, urgency_ink};
 use crate::menu::row_target;
 use crate::theme::{Panel, Theme};
 use crate::workspace::{Drag, SIDEBAR_COLUMN, Workspace};
@@ -21,6 +22,8 @@ impl Workspace {
         let focused = self.app.focus == Focus::Projects;
         let selected = self.app.sidebar.state.selected();
         let filter = self.app.sidebar.filter.clone();
+        let editing = self.app.sidebar.filter_editing();
+        let all_selected = editing && self.app.sidebar.filter_selected;
 
         let mut rows = Vec::with_capacity(self.app.sidebar.rows.len());
         for (i, row) in self.app.sidebar.rows.iter().enumerate() {
@@ -52,46 +55,101 @@ impl Workspace {
                             .items_center()
                             .gap(px(6.0))
                             .flex_1()
+                            .min_w_0()
                             .h(px(28.0))
                             .px(px(8.0))
                             .rounded(px(8.0))
                             .bg(theme.track)
+                            .when(editing && focused, |d| {
+                                d.border_1().border_color(theme.edge_focus)
+                            })
                             .text_size(px(13.0))
                             .cursor_text()
                             .child(
                                 svg()
                                     .path("icons/search.svg")
                                     .size(px(14.0))
+                                    .flex_shrink_0()
                                     .text_color(theme.text_faint),
                             )
                             .child(match &filter {
                                 Some(q) => div()
                                     .flex()
                                     .flex_row()
-                                    .child(q.clone())
-                                    .when(focused, |d| d.child(caret(theme)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(
+                                        div()
+                                            .when(all_selected, |d| {
+                                                d.bg(theme.selection).rounded(px(2.0))
+                                            })
+                                            .child(q.clone()),
+                                    )
+                                    .when(editing && focused && !all_selected, |d| {
+                                        d.child(caret(theme))
+                                    })
                                     .into_any_element(),
                                 None => div()
+                                    .flex_1()
                                     .text_color(theme.text_faint)
                                     .child("Filter")
                                     .into_any_element(),
                             })
+                            .when(filter.is_some(), |field| {
+                                field.child(
+                                    div()
+                                        .id("clear-filter")
+                                        .size(px(18.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(theme.hover))
+                                        .tooltip(tooltip("Clear filter", theme))
+                                        .child(
+                                            svg()
+                                                .path("icons/close.svg")
+                                                .size(px(12.0))
+                                                .text_color(theme.text_muted),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.app.sidebar.stop_filter();
+                                                this.app.refresh_sidebar();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                )
+                            })
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.app.focus = Focus::Projects;
-                                if this.app.sidebar.filter.is_none() {
-                                    this.send_key(KeyCode::Char('/'), KeyModifiers::NONE, cx);
-                                }
+                                this.app.sidebar.start_filter();
+                                this.app.refresh_sidebar();
                                 cx.notify();
+                            }))
+                            // Clicking anywhere else stops typing into it: a
+                            // query stays applied, an empty one goes.
+                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                if this.app.sidebar.filter_editing() {
+                                    this.app.sidebar.leave_filter();
+                                    this.app.refresh_sidebar();
+                                    cx.notify();
+                                }
                             })),
                     )
                     .child(
-                        icon_button("add-project", "icons/plus.svg", false, theme).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.app.focus = Focus::Projects;
-                                this.app.sidebar.filter = None;
-                                this.send_key(KeyCode::Char('a'), KeyModifiers::NONE, cx);
-                            }),
-                        ),
+                        icon_button("add-project", "icons/plus.svg", false, theme)
+                            .tooltip(tooltip("Add project", theme))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                wrk::frontend::add_project(&mut this.app);
+                                cx.notify();
+                            })),
                     ),
             )
             .child(
@@ -217,11 +275,20 @@ impl Workspace {
                                 .size(px(14.0))
                                 .text_color(theme.text_muted),
                         )
+                        .tooltip(tooltip(
+                            if row.group == SidebarGroup::LOCAL {
+                                "Add project"
+                            } else {
+                                "Create in this group"
+                            },
+                            theme,
+                        ))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.app.focus = Focus::Projects;
-                            this.app.sidebar.state.select(Some(index));
-                            this.send_key(KeyCode::Enter, KeyModifiers::NONE, cx);
+                            wrk::frontend::add_in_group(&mut this.app, index);
+                            this.app.refresh_sidebar();
+                            cx.notify();
                         })),
                 )
                 .into_any_element();

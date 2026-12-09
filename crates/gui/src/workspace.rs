@@ -459,6 +459,32 @@ impl Workspace {
             return;
         }
 
+        // The sidebar filter is a text field: Ctrl/Cmd+V pastes into it and
+        // Ctrl/Cmd+C copies a selected query (Ctrl/Cmd+A, editing keys: core).
+        if (m.control || m.platform)
+            && !m.alt
+            && !m.shift
+            && self.app.modal.is_none()
+            && self.app.review.is_none()
+            && self.app.widgets.shown.is_none()
+            && self.app.focus == Focus::Projects
+            && self.app.sidebar.filter_editing()
+        {
+            match key {
+                "v" => {
+                    self.paste_clipboard(cx);
+                    cx.notify();
+                    return;
+                }
+                "c" => {
+                    self.copy_selection(cx);
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         // The standard scheme's window shortcuts (none collide with the
         // TUI's Alt set). The mac scheme's are ⌘ chords bound as actions
         // (`shortcuts`), and there Ctrl belongs to the terminal.
@@ -563,6 +589,15 @@ impl Workspace {
     }
 
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        // A sidebar filter query selected with Ctrl/Cmd+A.
+        if self.app.focus == Focus::Projects
+            && self.app.sidebar.filter_editing()
+            && self.app.sidebar.filter_selected
+            && let Some(q) = self.app.sidebar.filter.clone()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(q));
+            return;
+        }
         let target = self.focused_pane_target();
         let text = target
             .and_then(|t| self.pane(t))

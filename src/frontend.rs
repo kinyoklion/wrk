@@ -206,6 +206,18 @@ pub fn open_selected(app: &mut App, body: Rect) {
     app.open_selected(body);
 }
 
+/// Open the add-project dialog (the sidebar's `+` beside the filter).
+pub fn add_project(app: &mut App) {
+    app.open_add_project();
+}
+
+/// `+` on sidebar row `index` (a group heading): a plugin's create form, or
+/// adding a local project.
+pub fn add_in_group(app: &mut App, index: usize) {
+    app.sidebar.state.select(Some(index));
+    app.add_in_selected_group();
+}
+
 /// Open project `name` (spawning what isn't running), showing tab `tab`.
 pub fn open_project(app: &mut App, name: &str, tab: Option<usize>, body: Rect) {
     app.open_project(name, tab, body);

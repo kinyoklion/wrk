@@ -715,3 +715,41 @@ pub fn bounds_probe(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement 
         .left_0()
         .size_full()
 }
+
+/// A small label shown while the pointer rests on a control, saying what it
+/// does: `.tooltip(tooltip("Add project", theme))`.
+pub fn tooltip(
+    text: &'static str,
+    theme: &Theme,
+) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let tip = Tip {
+        text,
+        bg: theme.panel_solid(Panel::Dialogs),
+        fg: theme.text,
+        edge: theme.popover_edge,
+    };
+    move |_, cx| cx.new(|_| tip.clone()).into()
+}
+
+#[derive(Clone)]
+struct Tip {
+    text: &'static str,
+    bg: Hsla,
+    fg: Hsla,
+    edge: Hsla,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(self.edge)
+            .bg(self.bg)
+            .text_size(px(12.0))
+            .text_color(self.fg)
+            .child(self.text)
+    }
+}

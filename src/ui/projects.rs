@@ -152,6 +152,13 @@ pub struct ProjectSidebar {
     pub state: ListState,
     /// The filter query while filtering (`/`); `None` otherwise.
     pub filter: Option<String>,
+    /// The filter query stays applied but no longer takes keys (the GUI parks
+    /// it when you click off the field); `/` resumes editing it. The TUI never
+    /// parks it.
+    pub filter_parked: bool,
+    /// The whole query is selected (Ctrl/Cmd+A): the next character or paste
+    /// replaces it and Backspace clears it.
+    pub filter_selected: bool,
     pub focused: bool,
     /// The rows as last built, in display order.
     pub rows: Vec<SidebarRow>,
@@ -172,6 +179,8 @@ impl Default for ProjectSidebar {
         Self {
             state: ListState::default(),
             filter: None,
+            filter_parked: false,
+            filter_selected: false,
             focused: true,
             rows: Vec::new(),
             active: None,
@@ -182,6 +191,50 @@ impl Default for ProjectSidebar {
 }
 
 impl ProjectSidebar {
+    /// Whether typed keys go to the filter query.
+    pub fn filter_editing(&self) -> bool {
+        self.filter.is_some() && !self.filter_parked
+    }
+
+    /// Start editing the filter, or resume editing a parked query.
+    pub fn start_filter(&mut self) {
+        self.filter.get_or_insert_with(String::new);
+        self.filter_parked = false;
+        self.filter_selected = false;
+    }
+
+    /// Stop filtering: the query goes and every row shows again.
+    pub fn stop_filter(&mut self) {
+        self.filter = None;
+        self.filter_parked = false;
+        self.filter_selected = false;
+    }
+
+    /// Stop typing into the filter: a query stays applied (parked) and an
+    /// empty one goes.
+    pub fn leave_filter(&mut self) {
+        match self.filter.as_deref() {
+            Some("") => self.stop_filter(),
+            Some(_) => {
+                self.filter_parked = true;
+                self.filter_selected = false;
+            }
+            None => {}
+        }
+    }
+
+    /// Insert `text` into the query being edited, replacing it when it is
+    /// all selected.
+    pub fn filter_insert(&mut self, text: &str) {
+        if let Some(q) = self.filter.as_mut() {
+            if self.filter_selected {
+                q.clear();
+                self.filter_selected = false;
+            }
+            q.push_str(text);
+        }
+    }
+
     /// Rebuild the rows from `groups`, asking `view_for` what each project
     /// lists. Keeps the selection on the same row (by [`RowKey`]) where it
     /// still exists — falling back to its project's header, then the nearest
