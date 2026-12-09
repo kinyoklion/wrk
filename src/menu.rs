@@ -24,7 +24,7 @@ use crate::pane::Focus;
 use crate::settings::Theme;
 use crate::ui::ModalState;
 use crate::ui::form::PluginFormModal;
-use crate::ui::modal::{AddProjectModal, ConfirmDeleteModal, ConfirmUnloadModal};
+use crate::ui::modal::{ConfirmDeleteModal, ConfirmUnloadModal};
 use crate::ui::projects::{RowKey, SidebarGroup};
 use crate::ui::{bordered, cell_width, truncate_to_width};
 use crate::{App, LayoutMode, Tab, plugin};
@@ -671,11 +671,7 @@ impl App {
                     crate::dispatch_global_action(self, GlobalAction::NewClaudeTab, body);
                 }
             }
-            MenuCommand::AddProject => {
-                self.modal = Some(ModalState::Add(AddProjectModal::new(
-                    self.settings.plugin_names(),
-                )));
-            }
+            MenuCommand::AddProject => self.open_add_project(),
             MenuCommand::Create { plugin, project } => self.open_plugin_form(&plugin, project),
             MenuCommand::OpenDocument => {
                 self.show_target(target, body);
