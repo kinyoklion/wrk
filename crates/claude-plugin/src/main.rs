@@ -170,7 +170,10 @@ impl Plugin {
             | Request::Fetch { .. }
             | Request::Put { .. }
             // wrk's own hook records the PRs of local sessions.
-            | Request::ListPrs => Ok(proto::error_reply("not supported by this plugin")),
+            | Request::ListPrs
+            // It lists no projects, so offers no actions on them.
+            | Request::ActionForm { .. }
+            | Request::Action { .. } => Ok(proto::error_reply("not supported by this plugin")),
         }
     }
 
@@ -261,6 +264,7 @@ impl Plugin {
                 state: SessionState::Unknown,
                 status: None,
                 note: None,
+                actions: Vec::new(),
             })
             .collect()
     }

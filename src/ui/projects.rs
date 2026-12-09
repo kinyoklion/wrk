@@ -667,6 +667,7 @@ mod tests {
                 label: label.into(),
                 state: state.map(str::to_string),
                 sessions: vec![],
+                actions: vec![],
             }),
             ..project(label)
         }

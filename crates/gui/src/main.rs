@@ -10,6 +10,7 @@ mod config;
 mod dialogs;
 mod document;
 mod keys;
+mod menu;
 mod overlay;
 mod panes;
 mod review;

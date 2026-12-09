@@ -121,6 +121,29 @@ pub enum Request {
     /// including those of sessions that have since closed. Only sent with the
     /// `prs` capability, on the same cadence as `list_projects`.
     ListPrs,
+    /// Describe the form for running [`PluginAction`] `action` (one whose
+    /// `form` is set) on what it was listed on: the group (no `project`), a
+    /// listed `project`, or its session `session_id` ([`FormResponse`]). Only
+    /// sent with the `actions` capability.
+    ActionForm {
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectPayload>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+    /// Run [`PluginAction`] `action` on what it was listed on ([`ActionResponse`]).
+    /// `values` is the filled-in [`Request::ActionForm`]'s, or empty for an
+    /// action without a form. Only sent with the `actions` capability.
+    Action {
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectPayload>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default)]
+        values: BTreeMap<String, String>,
+    },
 }
 
 /// The project a request is about: its name, its local directory, and the
@@ -224,6 +247,10 @@ pub struct Capabilities {
     /// `list_prs` is supported: the plugin reports the pull requests its
     /// sessions opened, which wrk shows beside its own.
     pub prs: bool,
+    /// `action_form` and `action` are supported: the [`PluginAction`]s a
+    /// listing attaches to its group, projects and sessions are offered in
+    /// their context menus, and run by the plugin.
+    pub actions: bool,
 }
 
 /// Reply to [`Request::Hello`].
@@ -276,7 +303,32 @@ pub struct PluginSession {
     /// it has cost, say). Only read from a [`Request::ListProjects`] listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What the session's context menu offers beyond wrk's own items (with
+    /// the `actions` capability). Only read from a listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PluginAction>,
 }
+
+/// Something a plugin can do to its group, a listed project, or a session,
+/// offered in that thing's context menu (with the `actions` capability):
+/// "Restart", "Snapshot", "New session on this box". Choosing it sends
+/// [`Request::Action`], after [`Request::ActionForm`] when `form` is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginAction {
+    /// Sent back as the request's `action`.
+    pub id: String,
+    /// The menu item's label.
+    pub label: String,
+    /// Ask for a form first (to confirm, or to collect values).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub form: bool,
+}
+
+/// Reply to [`Request::Action`]: like a create's, wrk lists the plugin's
+/// projects again and opens `project` (and its tab `session`) once a listing
+/// includes them, so an action can make something new as well as change it.
+pub type ActionResponse = CreateResponse;
 
 /// Reply to [`Request::ListSessions`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +356,10 @@ pub struct RemoteProject {
     /// The project's sessions, in the order wrk lists them as tabs. Attaching
     /// one sends its `id` as the attach's `session_id`.
     pub sessions: Vec<PluginSession>,
+    /// What the project's context menu offers beyond wrk's own items (with
+    /// the `actions` capability).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PluginAction>,
 }
 
 /// Reply to [`Request::ListProjects`].
@@ -318,6 +374,10 @@ pub struct ProjectsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub projects: Vec<RemoteProject>,
+    /// What the group heading's context menu offers beyond wrk's own items
+    /// (with the `actions` capability): "New VM", say.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PluginAction>,
 }
 
 /// How a [`FormField`] is edited.
@@ -862,6 +922,48 @@ mod tests {
         values.insert("box".into(), "new".into());
         assert!(form.fields[1].visible(&values));
         assert!(form.fields[0].visible(&values));
+    }
+
+    #[test]
+    fn actions_ride_listings_and_their_requests_round_trip() {
+        let listing: ProjectsResponse = parse_reply(
+            r#"{"ok":true,"actions":[{"id":"new-box","label":"New box","form":true}],
+                "projects":[{"id":"b1","name":"box-1","actions":[{"id":"restart","label":"Restart"}],
+                  "sessions":[{"id":"s1","actions":[{"id":"snap","label":"Snapshot","shiny":1}]}]}]}"#,
+        )
+        .unwrap();
+        assert!(listing.actions[0].form);
+        assert_eq!(listing.projects[0].actions[0].id, "restart");
+        assert!(
+            !listing.projects[0].actions[0].form,
+            "form defaults to false"
+        );
+        assert_eq!(listing.projects[0].sessions[0].actions[0].label, "Snapshot");
+        // A listing without actions serializes without them.
+        let plain = serde_json::to_string(&ProjectsResponse::default()).unwrap();
+        assert!(!plain.contains("actions"), "{plain}");
+
+        for request in [
+            Request::ActionForm {
+                action: "snap".into(),
+                project: Some(project()),
+                session_id: Some("s1".into()),
+            },
+            Request::Action {
+                action: "new-box".into(),
+                project: None,
+                session_id: None,
+                values: BTreeMap::from([("name".to_string(), "x".to_string())]),
+            },
+        ] {
+            let json = serde_json::to_string(&request).unwrap();
+            assert!(json.contains(r#""method":"action"#), "{json}");
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
+        }
+        let caps: HelloResponse =
+            parse_reply(r#"{"ok":true,"name":"x","version":"1","capabilities":{"actions":true}}"#)
+                .unwrap();
+        assert!(caps.capabilities.actions);
     }
 
     #[test]

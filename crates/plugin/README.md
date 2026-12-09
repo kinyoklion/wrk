@@ -121,6 +121,7 @@ capabilities you advertise in `hello`.
 | `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does), takes the file offers you push there, and sends `fetch` for each file the user accepts | your sessions can't send files to wrk |
 | `put` | lets the user send local files into one of your panes' sessions (by dropping them on the pane, or `Alt+p`), with a `put` per file | files dropped on your panes are pasted as text |
 | `prs` | sends `list_prs` alongside `list_projects`, and shows the pull requests your sessions opened in the sidebar and its pull request list (`Alt+g`) | only PRs opened by local sessions are shown |
+| `actions` | offers the `actions` your listing attaches to your group, projects and sessions in their context menus, and runs them with `action_form` / `action` | any `actions` in your listing are ignored |
 
 wrk asks **once per daemon**: it caches the answer until the socket stops
 answering (a restarted daemon is asked again). **A `hello` reply wrk can't parse
@@ -382,6 +383,46 @@ confirmation here, and say what's wrong). On success wrk shows `message` and
 lists your projects again. What you removed leaves the sidebar once a listing
 no longer has it, and its tabs go with it.
 
+### `action_form` and `action` — your own menu items (`actions` capability)
+
+Right-clicking a row in wrk's sidebar (or pressing `m` on it), a tab, or a
+pane opens a context menu: wrk's own items (open, new session, close, remove,
+…) and then yours. List them in `list_projects`, on whatever they act on: the
+group (`actions` beside `projects`), a project, or a session:
+
+```json
+{"ok":true,"group":"boxes","actions":[{"id":"new-box","label":"New box","form":true}],
+ "projects":[{"id":"i-0abc","name":"dev-box","actions":[{"id":"restart","label":"Restart"}],
+   "sessions":[{"id":"p1/main","actions":[{"id":"snapshot","label":"Snapshot","form":true}]}]}]}
+```
+
+| field | meaning |
+|---|---|
+| `id` | Sent back as `action`. |
+| `label` | The menu item. wrk adds `…` when `form` is set. |
+| `form` | Optional (default `false`): ask for a form first, to confirm or to collect values. |
+
+Choosing an item without `form` sends `action` straight away; with `form`, wrk
+first asks for the form (as `create_form`'s: fields, `description`, `submit`)
+and sends `action` with the visible fields once the person submits it.
+`project` is absent for a group action, and `session_id` is present only for a
+session's:
+
+```json
+{"method":"action_form","action":"snapshot","project":{"name":"boxes/i-0abc","path":"/home/me","config":{"box":"i-0abc"}},"session_id":"p1/main"}
+{"method":"action","action":"snapshot","project":{"name":"boxes/i-0abc","path":"/home/me","config":{"box":"i-0abc"}},"session_id":"p1/main","values":{"label":"before upgrade"}}
+```
+```json
+{"ok":true,"message":"snapshotting p1/main"}
+```
+
+The reply is `create`'s: wrk shows `message` (else "done"), lists your
+projects again, and opens `project` (on tab `session`) once a listing includes
+it, so an action can make something as well as change it ("New session on
+this box"). An error reply is shown in the form, or in the status bar for an
+action without one. Send a thing's actions on every listing; an action listed
+nowhere is never offered.
+
 ### `fetch` and `put` — moving files (`fetch` and `put` capabilities)
 
 Each names a **local** command that moves one file's bytes, so your own
@@ -473,6 +514,7 @@ so keep it current. Values wrk doesn't know read as `unknown`. A failed
 | opens one of your listed projects, or shows another of its tabs | an agent `attach` for the tab on screen only, and a shell `attach` with that tab's `session_id` while the shell is visible |
 | presses `+` in your group, or `Alt+n` in your project (with `create`) | `create_form`, then `create` with the values |
 | presses `d` on one of your projects or its tabs (with `remove`) | `remove_form`, then `remove` with the values |
+| chooses one of your actions from a context menu (with `actions`) | `action_form` first when it has `form`, then `action` with the values |
 | accepts files one of your sessions offered (with `fetch`) | a `fetch` per file, one at a time |
 | drops files on one of your panes and answers `y`, or picks them with `Alt+p` (with `put`) | a `put` per file, one at a time |
 
@@ -589,7 +631,9 @@ fn handle(request: Request) -> Result<String> {
         | Request::Remove { .. }
         | Request::Fetch { .. }
         | Request::Put { .. }
-        | Request::ListPrs => {
+        | Request::ListPrs
+        | Request::ActionForm { .. }
+        | Request::Action { .. } => {
             Ok(proto::error_reply("not supported"))
         }
     }
@@ -656,6 +700,7 @@ fn list(project: &ProjectPayload) -> Result<Vec<PluginSession>> {
             state: SessionState::Running,
             status: None,
             note: None,
+            actions: Vec::new(),
         })
         .collect())
 }

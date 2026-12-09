@@ -10,6 +10,7 @@ pub mod api;
 pub mod frontend;
 pub mod ipc;
 pub mod keymap;
+pub mod menu;
 pub mod notifications;
 pub mod pane;
 pub mod plugin;
@@ -45,7 +46,7 @@ use crossterm::terminal::{
 use notify::{RecursiveMode, Watcher, recommended_watcher};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use crate::keymap::{GlobalAction, KeyMap};
 use crate::pane::Focus;
@@ -55,8 +56,8 @@ use crate::store::{LayoutMode, Project, ProjectStore, SessionRef};
 use crate::ui::ModalState;
 use crate::ui::form::PluginFormModal;
 use crate::ui::modal::{
-    AddField, AddProjectModal, ClaudeTabPickerModal, ConfirmDeleteModal, ConfirmQuitModal,
-    ConfirmUnloadModal, OpenMarkdownModal, UrlPickerModal,
+    AddField, AddProjectModal, ClaudeTabPickerModal, ConfirmQuitModal, ConfirmUnloadModal,
+    OpenMarkdownModal, UrlPickerModal,
 };
 use crate::ui::projects::{RowKey, SidebarGroup};
 
@@ -1674,12 +1675,18 @@ impl App {
         ));
     }
 
-    /// A `create` finished: close its form (or say why it failed in it), list
-    /// the plugin's projects again, and open what it made once it's listed.
-    fn finish_plugin_create(&mut self, plugin: &str, result: Result<plugin::CreateResponse>) {
+    /// A `create` (or a plugin action: `purpose`) finished: close its form (or
+    /// say why it failed in it), list the plugin's projects again, and open
+    /// what it made once it's listed.
+    fn finish_plugin_create(
+        &mut self,
+        plugin: &str,
+        purpose: plugin::FormFor,
+        result: Result<plugin::CreateResponse>,
+    ) {
         let form = match self.modal.as_mut() {
             Some(ModalState::PluginForm(m))
-                if m.plugin == plugin && m.submitting && m.purpose == plugin::FormFor::Create =>
+                if m.plugin == plugin && m.submitting && m.purpose == purpose =>
             {
                 Some(m)
             }
@@ -1697,12 +1704,10 @@ impl App {
                 if form.is_some() {
                     self.modal = None;
                 }
-                self.info = Some(
-                    created
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "created; it opens once it's listed".into()),
-                );
+                self.info = Some(created.message.clone().unwrap_or_else(|| match purpose {
+                    plugin::FormFor::Action => "done".into(),
+                    _ => "created; it opens once it's listed".into(),
+                }));
                 if let Some(project) = created.project {
                     self.remote.open_when_listed(
                         remote::key(plugin, &project),
@@ -2064,7 +2069,10 @@ impl App {
                 plugin,
                 result,
                 ticket: None,
-            } => self.finish_plugin_create(&plugin, result),
+            } => self.finish_plugin_create(&plugin, plugin::FormFor::Create, result),
+            plugin::PluginEvent::Acted { plugin, result } => {
+                self.finish_plugin_create(&plugin, plugin::FormFor::Action, result);
+            }
             plugin::PluginEvent::Created {
                 plugin,
                 result,
@@ -4082,6 +4090,8 @@ struct FormSubmission {
     context: Option<String>,
     purpose: plugin::FormFor,
     session_id: Option<String>,
+    /// For an action's form: the action's id.
+    action: Option<String>,
     values: BTreeMap<String, String>,
 }
 
@@ -4108,17 +4118,12 @@ fn handle_projects_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                 )));
             }
         },
-        KeyCode::Char('d') => {
-            if let Some((name, tab)) = app.sidebar.selected_target()
-                && let Some(p) = app.project(&name)
-            {
-                if p.remote.is_some() {
-                    app.remove_listed(&name, tab);
-                } else {
-                    app.modal = Some(ModalState::ConfirmDelete(ConfirmDeleteModal {
-                        project_name: p.name.clone(),
-                    }));
-                }
+        KeyCode::Char('d') => app.remove_selected(),
+        // The selected row's context menu, beside it.
+        KeyCode::Char('m') => {
+            if let Some(row) = app.sidebar.selected_row() {
+                let target = menu_target_for_row(row);
+                let _ = app.open_context_menu(target, None);
             }
         }
         KeyCode::Char('u') => {
@@ -4175,9 +4180,29 @@ fn handle_filter_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     Ok(())
 }
 
+/// The context menu target a sidebar row stands for.
+fn menu_target_for_row(row: &ui::projects::SidebarRow) -> menu::MenuTarget {
+    match row.key() {
+        RowKey::Group(id) => menu::MenuTarget::Group(id),
+        RowKey::Project(key) => menu::MenuTarget::Project(key),
+        RowKey::Session(key, tab) => menu::MenuTarget::Session(key, tab),
+    }
+}
+
 fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     if matches!(app.modal, Some(ModalState::PullRequests(_))) {
         app.pr_list_key(key, body);
+        return Ok(());
+    }
+    if let Some(ModalState::ContextMenu(m)) = app.modal.as_mut() {
+        if m.key(key) {
+            let Some(ModalState::ContextMenu(m)) = app.modal.take() else {
+                unreachable!()
+            };
+            if let Some(command) = m.chosen {
+                app.run_menu_command(&m.target, command, body);
+            }
+        }
         return Ok(());
     }
     let mut consumed_modal = None;
@@ -4389,6 +4414,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                         context: m.context.clone(),
                         purpose: m.purpose,
                         session_id: m.session_id.clone(),
+                        action: m.action.as_ref().map(|(id, _)| id.clone()),
                         values,
                     });
                 }
@@ -4397,7 +4423,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             _ => {}
         },
         // Handled at the top, by `App::pr_list_key`.
-        ModalState::PullRequests(_) => {}
+        ModalState::PullRequests(_) | ModalState::ContextMenu(_) => {}
         ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => match key.code {
             KeyCode::Esc => consumed_modal = Some(()),
             KeyCode::Up => m.select_prev(),
@@ -4477,6 +4503,17 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }),
             // Its project left the listing while the form was open.
             (plugin::FormFor::Remove, None) => None,
+            // An action on a project that left the listing while its form was
+            // open is gone too; one on the group has no project.
+            (plugin::FormFor::Action, project) if project.is_some() || sent.context.is_none() => {
+                sent.action.map(|action| plugin::Job::Action {
+                    action,
+                    project,
+                    session_id: sent.session_id,
+                    values: sent.values,
+                })
+            }
+            (plugin::FormFor::Action, _) => None,
             (plugin::FormFor::Close, _) => {
                 // Confirmed: the tab goes now, and `close` carries the values.
                 app.modal = None;
@@ -4539,6 +4576,23 @@ fn handle_mouse(app: &mut App, m: MouseEvent, area: Rect) {
             MouseEventKind::ScrollLeft => review.scroll_h(-8),
             MouseEventKind::ScrollRight => review.scroll_h(8),
             _ => {}
+        }
+        return;
+    }
+
+    // An open context menu: a click on an item runs it, a click elsewhere
+    // closes it.
+    if let Some(ModalState::ContextMenu(menu)) = &app.modal {
+        if let MouseEventKind::Down(button) = m.kind {
+            let item = menu.item_at(area, m.column, m.row);
+            let inside = menu.contains(area, m.column, m.row);
+            match item {
+                Some(i) if button == MouseButton::Left => {
+                    app.pick_menu_item(i, body_rect(area));
+                }
+                _ if !inside => app.modal = None,
+                _ => {}
+            }
         }
         return;
     }
@@ -4611,6 +4665,18 @@ fn handle_mouse(app: &mut App, m: MouseEvent, area: Rect) {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 handle_sidebar_click(app, sidebar, pos_y, body);
+            }
+            // A right-click selects the row and opens its menu beside it.
+            MouseEventKind::Down(MouseButton::Right) => {
+                app.focus = Focus::Projects;
+                if let Some(i) = app.sidebar.row_at(sidebar, pos_y) {
+                    app.sidebar.state.select(Some(i));
+                    if let Some(row) = app.sidebar.rows.get(i) {
+                        let target = menu_target_for_row(row);
+                        let at = Some(Position::new(pos_x, pos_y + 1));
+                        let _ = app.open_context_menu(target, at);
+                    }
+                }
             }
             MouseEventKind::ScrollDown => app.sidebar.scroll_by(sidebar, SCROLL_LINES as isize),
             MouseEventKind::ScrollUp => app.sidebar.scroll_by(sidebar, -(SCROLL_LINES as isize)),
@@ -5906,6 +5972,7 @@ mod tests {
                 state: Default::default(),
                 status: None,
                 note: None,
+                actions: Vec::new(),
             })
             .collect();
         let listing = plugin::Listing {
@@ -5918,11 +5985,13 @@ mod tests {
                     sessions,
                     ..Default::default()
                 }],
+                actions: Vec::new(),
             },
             can_create: true,
             can_remove: true,
             can_close,
             can_confirm_close: false,
+            can_act: false,
         };
         app.apply_listing("boxes", Ok(Some(listing)), Rect::new(0, 0, 120, 40));
     }
@@ -5952,14 +6021,17 @@ mod tests {
                         state: Default::default(),
                         status: None,
                         note: Some("$12".into()),
+                        actions: Vec::new(),
                     }],
                     ..Default::default()
                 }],
+                actions: Vec::new(),
             },
             can_create: true,
             can_remove: true,
             can_close: false,
             can_confirm_close: false,
+            can_act: false,
         };
         app.apply_listing("boxes", Ok(Some(listing)), Rect::new(0, 0, 120, 40));
         app.refresh_sidebar();
@@ -6083,6 +6155,7 @@ mod tests {
                 can_remove: false,
                 can_close: false,
                 can_confirm_close: false,
+                can_act: false,
             })),
             Rect::new(0, 0, 120, 40),
         );
@@ -6294,6 +6367,7 @@ mod tests {
         listed(&mut app, &["web/main"]);
         app.finish_plugin_create(
             "boxes",
+            plugin::FormFor::Create,
             Ok(plugin::CreateResponse {
                 project: Some("i-1".into()),
                 session: Some("api/main".into()),
@@ -6396,7 +6470,11 @@ mod tests {
         if let Some(ModalState::PluginForm(m)) = app.modal.as_mut() {
             m.submitting = true;
         }
-        app.finish_plugin_create("boxes", Err(anyhow::anyhow!("unrelated")));
+        app.finish_plugin_create(
+            "boxes",
+            plugin::FormFor::Create,
+            Err(anyhow::anyhow!("unrelated")),
+        );
         assert!(
             matches!(&app.modal, Some(ModalState::PluginForm(m)) if m.error.as_deref() == Some("type the box's name"))
         );

@@ -163,8 +163,8 @@ on smoke.
   handle, and a double-click maximizes.
 * **Sidebar.** This is the TUI's tree: group headings, projects, and their
   sessions beneath with status dots, ▤ for documents, and ⇡ for PRs. A click
-  selects, a double-click (or Enter) opens, and right-click actions are on the
-  keyboard as in the TUI. The filter field is the TUI's `/` filter. The right
+  selects, a double-click (or Enter) opens, and a right-click opens the row's
+  context menu (see Input). The filter field is the TUI's `/` filter. The right
   edge drags to resize, and `Alt+b` hides the sidebar.
 * **Tab chips.** The shown project's tabs with their status dots. Click a chip
   to switch, middle-click to close, or click `+` for a new tab (the TUI's
@@ -205,8 +205,28 @@ on smoke.
   * The wheel scrolls scrollback, or goes to the program when it asked for
     mouse reporting, in which case clicks and drags are forwarded too.
     `Shift` overrides and selects.
+<<<<<<< HEAD
   * `Ctrl+click` opens a URL. Holding `Ctrl` over one underlines it and shows
     the pointing hand.
+=======
+  * `Ctrl+click` opens a URL.
+  * **Right-click** opens a context menu for what's under the pointer, as a
+    popover there (↑/↓ and Enter work too; Esc or a click outside closes it).
+    The menus are the core's (`wrk::menu`), so the TUI has the same ones on
+    its sidebar (right-click, or `m`):
+    * a group heading: add a project, or create in a plugin's group; refresh
+    * a project: open, new session, open a document, unload, remove
+    * a session row or tab chip: show, new session, close, remove
+    * a terminal: Copy and Paste, then new session, close tab, open a
+      document or a link, send files (plugin panes), layout, passthrough
+      (shell), pull requests. A program that asked for mouse reports gets the
+      right-click instead; `Shift`+right-click still opens the menu.
+    * a document: open a document or link, layout, pull requests
+
+    A listing plugin with the `actions` capability adds its own items to its
+    group, projects and sessions ("New VM", "Restart", "New session on this
+    box"), run with an optional form (see the plugin guide).
+>>>>>>> a55548f (feat: context menus, and plugin actions in them)
   * In a document, the wheel scrolls, a click on an image opens the viewer, and
     a click on a link opens it. A link under the pointer is underlined.
 * **Drag and drop.** Dropping files on a plugin pane offers to send them, as a
@@ -243,6 +263,7 @@ frost = 0.2
 | image viewer | native overlay |
 | add, remove and unload projects, confirm dialogs, quit confirmation | dialogs |
 | session plugins: attach, shells, listed projects, create/remove/close forms | core, plus dialogs for forms |
+| context menus (sidebar `m` / right-click), plugin actions | popover at the pointer, on every surface |
 | file transfers (receive offers, send by drop or `Alt+p`) | core prompts, plus window drag and drop |
 | pull requests: markers, the list, open, copy, show session | dialog |
 | code review overlay with comments, `wrk review end` | native document |

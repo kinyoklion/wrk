@@ -8,6 +8,7 @@ use gpui::{
     MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, Window, div, prelude::*, px,
     relative, svg,
 };
+use wrk::menu::MenuTarget;
 use wrk::pane::Focus;
 use wrk::pane::terminal::SelectBy;
 use wrk::store::LayoutMode;
@@ -202,6 +203,14 @@ impl Workspace {
                                     cx.notify();
                                 }),
                             )
+                            .on_mouse_down(MouseButton::Right, {
+                                let project = project.clone();
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let target = MenuTarget::Session(project.clone(), i);
+                                    this.open_menu(target, e.position, Vec::new(), cx);
+                                })
+                            })
                             .into_any_element()
                     })
                     .collect()
@@ -491,6 +500,12 @@ impl Workspace {
             && let Some(url) = pane.url_at(col, row)
         {
             wrk::frontend::open_url(&url);
+            return;
+        }
+        // A right-click is the context menu, unless the program asked for
+        // mouse reports (Shift overrides that, as for selecting).
+        if e.button == MouseButton::Right && !reporting {
+            self.open_terminal_menu(target, e.position, cx);
             return;
         }
         if reporting {

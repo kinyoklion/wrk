@@ -11,6 +11,7 @@ use wrk::pane::Focus;
 use wrk::ui::projects::{ProjectStatus, SessionKind, SidebarRow};
 
 use crate::chrome::{icon_button, status_dot, urgency_ink};
+use crate::menu::row_target;
 use crate::theme::{Panel, Theme};
 use crate::workspace::{Drag, SIDEBAR_COLUMN, Workspace};
 
@@ -154,7 +155,15 @@ impl Workspace {
                     }
                     cx.notify();
                 }),
-            );
+            )
+            .on_mouse_down(MouseButton::Right, {
+                let key = row.key();
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.app.focus = Focus::Projects;
+                    this.app.sidebar.state.select(Some(index));
+                    this.open_menu(row_target(key.clone()), e.position, Vec::new(), cx);
+                })
+            });
 
         if row.heading {
             return base

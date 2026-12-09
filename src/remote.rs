@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use wrk_plugin::proto::{AgentStatus, RemoteProject};
+use wrk_plugin::proto::{AgentStatus, PluginAction, RemoteProject};
 
 use crate::plugin::Listing;
 use crate::settings::HarnessKind;
@@ -57,6 +57,9 @@ pub struct RemoteGroup {
     pub can_close: bool,
     /// ... and the plugin confirms it first (`close_form`).
     pub can_confirm_close: bool,
+    /// The heading's plugin actions (empty unless the plugin advertises
+    /// `actions`, as are its projects' and sessions').
+    pub actions: Vec<PluginAction>,
     /// A listing has arrived at least once.
     pub listed: bool,
 }
@@ -186,6 +189,7 @@ impl Remote {
                             can_remove: false,
                             can_close: false,
                             can_confirm_close: false,
+                            actions: Vec::new(),
                             listed: false,
                         });
                         self.groups.last_mut().expect("just pushed")
@@ -194,7 +198,17 @@ impl Remote {
                 group.error = Some(error);
                 Vec::new()
             }
-            Ok(Some(listing)) => {
+            Ok(Some(mut listing)) => {
+                if !listing.can_act {
+                    // Actions it can't run aren't offered.
+                    listing.projects.actions.clear();
+                    for project in &mut listing.projects.projects {
+                        project.actions.clear();
+                        for session in &mut project.sessions {
+                            session.actions.clear();
+                        }
+                    }
+                }
                 let old: Vec<Project> = position
                     .map(|i| std::mem::take(&mut self.groups[i].projects))
                     .unwrap_or_default();
@@ -245,6 +259,7 @@ impl Remote {
                     can_remove: listing.can_remove,
                     can_close: listing.can_close,
                     can_confirm_close: listing.can_confirm_close,
+                    actions: listing.projects.actions,
                     listed: true,
                 };
                 match position {
@@ -355,6 +370,7 @@ pub fn synthesize(
             },
             state: listed.state.clone().filter(|s| !s.is_empty()),
             sessions: listed.sessions.clone(),
+            actions: listed.actions.clone(),
         }),
     }
 }
@@ -419,6 +435,7 @@ mod tests {
             state: Default::default(),
             status,
             note: None,
+            actions: Vec::new(),
         }
     }
 
@@ -428,11 +445,13 @@ mod tests {
                 group: Some("boxes".into()),
                 note: None,
                 projects,
+                actions: Vec::new(),
             },
             can_create: true,
             can_remove: true,
             can_close: true,
             can_confirm_close: false,
+            can_act: true,
         }))
     }
 
@@ -443,7 +462,42 @@ mod tests {
             state: Some("running".into()),
             config: BTreeMap::from([("box".to_string(), "i-1".to_string())]),
             sessions,
+            actions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn actions_are_kept_only_from_a_plugin_that_runs_them() {
+        use wrk_plugin::proto::PluginAction;
+        let act = |id: &str| PluginAction {
+            id: id.into(),
+            label: id.into(),
+            form: false,
+        };
+        let with_actions = |can_act: bool| {
+            let mut s = session("p/main", "main", None);
+            s.actions = vec![act("snapshot")];
+            let mut project = sdk_research(vec![s]);
+            project.actions = vec![act("restart")];
+            let mut listed = listing(vec![project]).unwrap().unwrap();
+            listed.projects.actions = vec![act("new-vm")];
+            listed.can_act = can_act;
+            Ok(Some(listed))
+        };
+        let home = Path::new("/home/me");
+        let mut remote = Remote::default();
+        remote.apply("boxes", with_actions(true), home);
+        let group = remote.group("boxes").unwrap();
+        assert_eq!(group.actions, vec![act("new-vm")]);
+        let meta = group.projects[0].remote.as_ref().unwrap();
+        assert_eq!(meta.actions, vec![act("restart")]);
+        assert_eq!(meta.sessions[0].actions, vec![act("snapshot")]);
+
+        remote.apply("boxes", with_actions(false), home);
+        let group = remote.group("boxes").unwrap();
+        assert!(group.actions.is_empty());
+        let meta = group.projects[0].remote.as_ref().unwrap();
+        assert!(meta.actions.is_empty() && meta.sessions[0].actions.is_empty());
     }
 
     #[test]
