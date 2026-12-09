@@ -138,6 +138,10 @@ impl Workspace {
             .items_center()
             .gap(px(8.0))
             .min_w_0()
+            // Rows keep the height their content gives them: in the
+            // scrolling column a flex item would otherwise shrink to fit, so
+            // rows packed tighter the more there were instead of scrolling.
+            .flex_shrink_0()
             .rounded(px(7.0))
             .cursor_pointer()
             .when(selected, |r| r.bg(theme.selected))
