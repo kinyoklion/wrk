@@ -588,10 +588,17 @@ impl Workspace {
         self.save_config();
     }
 
-    /// The settings' Slower / Faster buttons.
-    pub fn step_scroll_sensitivity(&mut self, faster: bool) {
-        self.config.scroll_sensitivity =
-            crate::scroll::step(self.config.scroll_sensitivity(), faster);
+    /// The settings' Slower / Faster buttons, for the wheel or the trackpad.
+    pub fn step_scroll_speed(&mut self, source: crate::scroll::Source, faster: bool) {
+        let speeds = self.config.scroll_speeds();
+        match source {
+            crate::scroll::Source::Wheel => {
+                self.config.wheel_scroll = crate::scroll::step(speeds.wheel, faster)
+            }
+            crate::scroll::Source::Trackpad => {
+                self.config.trackpad_scroll = crate::scroll::step(speeds.trackpad, faster)
+            }
+        }
         self.save_config();
     }
 
@@ -765,7 +772,7 @@ impl Render for Workspace {
         self.update_geometry(window);
         self.bounds.clear();
         self.app.refresh_sidebar();
-        crate::scroll::set_sensitivity(self.config.scroll_sensitivity());
+        crate::scroll::set_speeds(self.config.scroll_speeds());
         let decorations = window.window_decorations();
 
         let body = div()

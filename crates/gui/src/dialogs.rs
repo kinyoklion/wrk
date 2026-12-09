@@ -25,6 +25,7 @@ use crate::chrome::{
     keycap, popover_shadow, primary_button, segmented, slider, text_button, urgency_ink,
 };
 use crate::config::{OptionAsAlt, Shortcuts};
+use crate::scroll::Source;
 use crate::sidebar::caret;
 use crate::theme::{Appearance, Glass, Panel, Preset, Theme};
 use crate::workspace::{HEADER_HEIGHT, Workspace};
@@ -1255,37 +1256,10 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(text_button("scroll-slower", "Slower", theme).on_click(
-                                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.step_scroll_sensitivity(false);
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(
-                                        div()
-                                            .min_w(px(48.0))
-                                            .flex()
-                                            .justify_center()
-                                            .child(format!(
-                                                "{}×",
-                                                trim_number(self.config.scroll_sensitivity())
-                                            )),
-                                    )
-                                    .child(text_button("scroll-faster", "Faster", theme).on_click(
-                                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.step_scroll_sensitivity(true);
-                                            cx.notify();
-                                        }),
-                                    )),
-                            )
+                            .child(self.scroll_speed_row(Source::Wheel, theme, cx))
+                            .child(self.scroll_speed_row(Source::Trackpad, theme, cx))
                             .child(note(
-                                "How far the mouse wheel and trackpad scroll terminals, documents and lists. At 1× a wheel notch is three lines. Saved as scroll_sensitivity in gui.toml.",
+                                "Wheel: at 1× a notch scrolls three lines, on any platform and over Screen Sharing. Trackpad: at 1× the content follows your fingers, as in other apps. Saved as wheel_scroll and trackpad_scroll in gui.toml.",
                                 theme.text_faint,
                             ))
                             .into_any_element(),
@@ -1412,6 +1386,52 @@ fn section(title: &'static str, theme: &Theme, body: AnyElement) -> impl IntoEle
 }
 
 /// `1.25` as "1.25", `2.0` as "2".
+impl Workspace {
+    /// A Scrolling row: the source's name, then Slower, its speed, Faster.
+    fn scroll_speed_row(
+        &self,
+        source: Source,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let speeds = self.config.scroll_speeds();
+        let (label, speed, slower, faster) = match source {
+            Source::Wheel => ("Wheel", speeds.wheel, "wheel-slower", "wheel-faster"),
+            Source::Trackpad => (
+                "Trackpad",
+                speeds.trackpad,
+                "trackpad-slower",
+                "trackpad-faster",
+            ),
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().w(px(72.0)).child(label))
+            .child(text_button(slower, "Slower", theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.step_scroll_speed(source, false);
+                    cx.notify();
+                },
+            )))
+            .child(
+                div()
+                    .min_w(px(48.0))
+                    .flex()
+                    .justify_center()
+                    .child(format!("{}×", trim_number(speed))),
+            )
+            .child(text_button(faster, "Faster", theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.step_scroll_speed(source, true);
+                    cx.notify();
+                },
+            )))
+    }
+}
+
 fn trim_number(v: f32) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()

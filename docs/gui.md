@@ -131,17 +131,31 @@ backdrop.
 
 ### Scrolling
 
-A wheel notch scrolls three lines everywhere in the window: terminals,
-documents, the sidebar, the review and dialogs (`crates/gui/src/scroll.rs`).
-Platforms report wheels differently (Linux and Windows send a notch as three
-lines; a Mac sends a plain wheel, or one over VNC, as a fraction of a line
-that grows with acceleration), so `scroll::wheel` evens each event out and
-scales it by **Scrolling** in Settings (`scroll_sensitivity` in `gui.toml`,
-default `1`; Slower/Faster step 0.25–5). Trackpad pixel deltas are only
-scaled. Terminals and the image viewer read the wheel through it; gpui's own
-scroll containers scroll by the raw event, so each of ours is topped up to the
-evened-out amount (`EvenScroll::even_scroll_y`, `scroll::even_out`), and a new
-one should use them rather than plain `overflow_y_scroll`.
+Scrolling is the same everywhere in the window: terminals, documents, the
+sidebar, the review and dialogs (`crates/gui/src/scroll.rs`). A mouse wheel
+and a trackpad are told apart and have their own speeds under **Scrolling** in
+Settings (`wheel_scroll` and `trackpad_scroll` in `gui.toml`, default `1`;
+Slower/Faster step 0.25–10):
+
+* **Wheel**: a notch scrolls three lines at 1×. Linux and Windows already send
+  a notch as three lines. A Mac sends a plain wheel as a fraction of a line
+  that grows with acceleration, and a smooth-scrolling mouse, or any wheel
+  over Screen Sharing or VNC, as precise pixels with no gesture phase, often
+  one pixel a notch. So on a Mac a phaseless event that comes after a pause
+  (`TURN_GAP`, 20 ms; a smooth wheel reports at 60 Hz or faster) counts as at
+  least a notch (one per 10 px), and the rest of a quick stream (a smooth
+  wheel) scrolls by its pixels.
+* **Trackpad** (and Magic Mouse): pixels 1:1 at 1×, so the content follows
+  the fingers and the momentum after them, as in native apps (measured
+  against TextEdit). On a Mac it is recognised by its gesture or momentum
+  phase, which gpui's event leaves out, so `macos::scroll_source` reads it
+  from the current `NSEvent`; on Linux, by its pixel deltas.
+
+`scroll::wheel` applies this to an event. Terminals and the image viewer read
+the wheel through it; gpui's own scroll containers scroll by the raw event, so
+each of ours is topped up to the evened-out amount
+(`EvenScroll::even_scroll_y`, `scroll::even_out`), and a new one should use
+them rather than plain `overflow_y_scroll`.
 
 Presets: *Solid* (everything opaque), *Glass* (crabcalc's defaults: chrome
 82% solid, terminals clearer, documents almost paper) and *Clear*.

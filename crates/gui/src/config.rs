@@ -112,10 +112,12 @@ pub struct GuiConfig {
     /// How strongly the desktop behind see-through panels is blurred, 0–1.
     /// macOS draws it; elsewhere the compositor decides and this is unused.
     pub blur: f32,
-    /// How far the wheel scrolls everywhere in the window: 1 is three lines a
-    /// notch on every platform. A Mac's plain wheel is evened out first (see
-    /// `scroll.rs`).
-    pub scroll_sensitivity: f32,
+    /// How far a mouse wheel scrolls, everywhere in the window: at 1 a notch
+    /// is three lines on every platform (see `scroll.rs`).
+    pub wheel_scroll: f32,
+    /// How far a trackpad scrolls: at 1 the content follows the fingers, as
+    /// in native apps.
+    pub trackpad_scroll: f32,
 }
 
 impl Default for GuiConfig {
@@ -132,7 +134,8 @@ impl Default for GuiConfig {
             shortcuts: Shortcuts::default(),
             option_as_alt: OptionAsAlt::default(),
             blur: 0.35,
-            scroll_sensitivity: 1.0,
+            wheel_scroll: 1.0,
+            trackpad_scroll: 1.0,
         }
     }
 }
@@ -169,16 +172,18 @@ impl GuiConfig {
         self.terminal_font_size.clamp(8.0, 32.0)
     }
 
-    /// [`Self::scroll_sensitivity`], kept in a range that still scrolls.
-    pub fn scroll_sensitivity(&self) -> f32 {
-        let s = self.scroll_sensitivity;
-        if s.is_finite() {
-            s.clamp(
-                crate::scroll::MIN_SENSITIVITY,
-                crate::scroll::MAX_SENSITIVITY,
-            )
-        } else {
-            1.0
+    /// The wheel and trackpad speeds, kept in a range that still scrolls.
+    pub fn scroll_speeds(&self) -> crate::scroll::Speeds {
+        let keep = |s: f32| {
+            if s.is_finite() {
+                s.clamp(crate::scroll::MIN_SPEED, crate::scroll::MAX_SPEED)
+            } else {
+                1.0
+            }
+        };
+        crate::scroll::Speeds {
+            wheel: keep(self.wheel_scroll),
+            trackpad: keep(self.trackpad_scroll),
         }
     }
 
@@ -302,12 +307,18 @@ mod tests {
     }
 
     #[test]
-    fn scroll_sensitivity() {
+    fn scroll_speeds() {
+        use crate::scroll::{MIN_SPEED, Speeds};
         let config: GuiConfig = toml::from_str("").unwrap();
-        assert_eq!(config.scroll_sensitivity(), 1.0);
-        let config: GuiConfig = toml::from_str("scroll_sensitivity = 0\n").unwrap();
-        assert_eq!(config.scroll_sensitivity(), crate::scroll::MIN_SENSITIVITY);
-        let config: GuiConfig = toml::from_str("scroll_sensitivity = 2.5\n").unwrap();
-        assert_eq!(config.scroll_sensitivity(), 2.5);
+        assert_eq!(config.scroll_speeds(), Speeds::default());
+        let config: GuiConfig =
+            toml::from_str("wheel_scroll = 0\ntrackpad_scroll = 2.5\n").unwrap();
+        assert_eq!(
+            config.scroll_speeds(),
+            Speeds {
+                wheel: MIN_SPEED,
+                trackpad: 2.5
+            }
+        );
     }
 }
