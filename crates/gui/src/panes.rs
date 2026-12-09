@@ -15,6 +15,7 @@ use wrk::store::LayoutMode;
 use wrk::{ClaudeTab, Tab};
 
 use crate::chrome::{bounds_probe, status_dot};
+use crate::platform::{is_context_click, link_modifier};
 use crate::terminal::{TermColors, TermPaint, terminal_element};
 use crate::theme::{Panel, Theme};
 use crate::workspace::{Drag, PaneTarget, TABS_HEIGHT, Workspace};
@@ -209,6 +210,16 @@ impl Workspace {
                                     cx.stop_propagation();
                                     let target = MenuTarget::Session(project.clone(), i);
                                     this.open_menu(target, e.position, Vec::new(), cx);
+                                })
+                            })
+                            .on_mouse_down(MouseButton::Left, {
+                                let project = project.clone();
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                    if is_context_click(e) {
+                                        cx.stop_propagation();
+                                        let target = MenuTarget::Session(project.clone(), i);
+                                        this.open_menu(target, e.position, Vec::new(), cx);
+                                    }
                                 })
                             })
                             .into_any_element()
@@ -425,7 +436,7 @@ impl Workspace {
             })
             .map(|d| if on_link { d.cursor_pointer() } else { d.cursor_text() })
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                this.terminal_hover(target, e.position, e.modifiers.control, cx)
+                this.terminal_hover(target, e.position, link_modifier(&e.modifiers), cx)
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if !*hovered {
@@ -496,15 +507,16 @@ impl Workspace {
         let reporting = pane.mouse_mode().any() && !e.modifiers.shift;
 
         if e.button == MouseButton::Left
-            && e.modifiers.control
+            && link_modifier(&e.modifiers)
             && let Some(url) = pane.url_at(col, row)
         {
             wrk::frontend::open_url(&url);
             return;
         }
-        // A right-click is the context menu, unless the program asked for
-        // mouse reports (Shift overrides that, as for selecting).
-        if e.button == MouseButton::Right && !reporting {
+        // A right-click (Ctrl+click on a Mac) is the context menu, unless the
+        // program asked for mouse reports (Shift overrides that, as for
+        // selecting).
+        if is_context_click(e) && !reporting {
             self.open_terminal_menu(target, e.position, cx);
             return;
         }
@@ -521,7 +533,7 @@ impl Workspace {
             self.drag = Some(Drag::Select(target));
         } else if e.button == MouseButton::Middle {
             // Middle click pastes the primary selection, as X terminals do.
-            if let Some(text) = cx.read_from_primary().and_then(|i| i.text())
+            if let Some(text) = crate::platform::read_from_primary(cx)
                 && let Some(pane) = self.pane_mut(target)
             {
                 wrk::frontend::paste_into(pane, &text);
@@ -621,13 +633,13 @@ impl Workspace {
             pane.scroll(whole);
         }
         // What's under the pointer scrolled.
-        self.terminal_hover(target, e.position, e.modifiers.control, cx);
+        self.terminal_hover(target, e.position, link_modifier(&e.modifiers), cx);
         cx.notify();
     }
 
-    /// The pointer moved over a terminal (or Ctrl changed while it is over
-    /// one): with Ctrl held, underline the link under it, as Ctrl+click
-    /// would open it.
+    /// The pointer moved over a terminal (or the link modifier changed while
+    /// it is over one): with it held (⌘ on macOS, else Ctrl), underline the
+    /// link under it, as a click with it would open it.
     pub fn terminal_hover(
         &mut self,
         target: PaneTarget,

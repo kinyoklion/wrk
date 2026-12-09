@@ -65,3 +65,25 @@ jobs:
 
       - name: Test
         run: cargo test -p wrk-gui --locked
+
+  gui-macos:
+    name: wrk-gui clippy / test (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # A source build needs only the Command Line Tools (the runner has
+      # them): gpui compiles its Metal shaders at run time on macOS.
+      - name: Clippy
+        run: cargo clippy -p wrk-gui --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test -p wrk-gui --locked

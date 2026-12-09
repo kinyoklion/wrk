@@ -3053,9 +3053,15 @@ fn copy_to_clipboard(text: &str) {
     }
 }
 
-/// Open `url` in the desktop's browser (`xdg-open`), as the link picker does.
+/// Open `url` in the desktop's browser (`open` on macOS, else `xdg-open`),
+/// as the link picker does.
 fn open_url(url: &str) {
-    let _ = std::process::Command::new("xdg-open")
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener)
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -3854,6 +3860,11 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         GlobalAction::OpenLinkPicker => {
             return open_link_picker(app);
         }
+        // The TUI's key handler leaves select mode itself; a frontend's own
+        // shortcut (a menu item) arrives here while it is on.
+        GlobalAction::EnterSelectMode if app.select_mode => {
+            exit_select_mode(app);
+        }
         GlobalAction::EnterSelectMode => {
             enter_select_mode(app);
         }
@@ -4447,7 +4458,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         // Take the modal and dispatch on its terminal state. Most modals are
         // already finalized by the time we get here — they only need the
         // top-level state cleared. ClaudeTabPicker and UrlPicker carry a
-        // post-confirm side effect (spawn a tab, spawn xdg-open).
+        // post-confirm side effect (spawn a tab, open a URL).
         match app.modal.take() {
             Some(ModalState::ClaudeTabPicker(m)) if m.confirmed => {
                 let session_id = m.selected_session_id().map(|s| s.to_owned());
@@ -5192,12 +5203,7 @@ fn try_open_url(app: &App, layout: &LayoutRects, pos_x: u16, pos_y: u16) -> bool
     let col = (pos_x - inner.x) as usize;
     let row = (pos_y - inner.y) as usize;
     if let Some(url) = pane.url_at(col, row) {
-        let _ = std::process::Command::new("xdg-open")
-            .arg(&url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        open_url(&url);
         return true;
     }
     false

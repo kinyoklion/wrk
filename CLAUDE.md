@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-`wrk` is a Linux TUI for juggling concurrent Claude Code sessions, one per project. It pairs Ratatui chrome with `alacritty_terminal` for ANSI parsing and `portable-pty` for spawning child processes. Rust edition 2024, MSRV 1.86.
+`wrk` is a Linux TUI for juggling concurrent Claude Code sessions, one per project (its desktop window, `wrk-gui`, also runs on macOS). It pairs Ratatui chrome with `alacritty_terminal` for ANSI parsing and `portable-pty` for spawning child processes. Rust edition 2024, MSRV 1.86.
 
 ### Workspace layout
 
@@ -121,7 +121,7 @@ Diagram theming (`DiagramCtx`, carried on `RenderOptions::diagram_ctx`): diagram
 
 The sidebar shows green ● (stopped/idle), yellow · (busy), red ● (waiting on the user). Two signal sources:
 
-1. **Precise**: agent hooks pushed over the socket — no files, no polling. When wrk spawns an agent PTY it exports `WRK_TAB=<status_id>` (an opaque per-tab id, `ClaudeTab.status_id`) alongside `WRK_SOCK` (see IPC below). The hook commands run `wrk hook <kind>` (`cmd_hook`), which reads `WRK_SOCK`/`WRK_TAB` and sends an `ipc::StatusUpdate { tab, kind, session_id }`; the event loop drains it (`App::handle_status_update`) and folds it into the matching tab's `status: TabStatus`. Kinds (`StatusKind`): `busy`, `stopped`, `waiting`, `subagent-start`, `subagent-stop` (the last two move a per-tab sub-agent counter). `TabStatus.event` maps Busy→busy dot, Stopped→green, Waiting→red; it stays `None` until the first hook, so a fresh tab uses the fallback. Commands are guarded with `[ -n "$WRK_SOCK" ] && "$WRK_BIN" hook <kind> …; true` — the `; true` keeps exit 0 for sessions not launched by wrk; `wrk hook` itself is best-effort and never fails. **`$WRK_BIN` is exported by the running instance** (its own `current_exe()`, via `base_pty_env`) — hooks and skills never hardcode a path, so the config stays portable across machines and correct under `cargo run`. `pid_is_alive` (a `/proc` check) backs the startup artifact sweeps.
+1. **Precise**: agent hooks pushed over the socket — no files, no polling. When wrk spawns an agent PTY it exports `WRK_TAB=<status_id>` (an opaque per-tab id, `ClaudeTab.status_id`) alongside `WRK_SOCK` (see IPC below). The hook commands run `wrk hook <kind>` (`cmd_hook`), which reads `WRK_SOCK`/`WRK_TAB` and sends an `ipc::StatusUpdate { tab, kind, session_id }`; the event loop drains it (`App::handle_status_update`) and folds it into the matching tab's `status: TabStatus`. Kinds (`StatusKind`): `busy`, `stopped`, `waiting`, `subagent-start`, `subagent-stop` (the last two move a per-tab sub-agent counter). `TabStatus.event` maps Busy→busy dot, Stopped→green, Waiting→red; it stays `None` until the first hook, so a fresh tab uses the fallback. Commands are guarded with `[ -n "$WRK_SOCK" ] && "$WRK_BIN" hook <kind> …; true` — the `; true` keeps exit 0 for sessions not launched by wrk; `wrk hook` itself is best-effort and never fails. **`$WRK_BIN` is exported by the running instance** (its own `current_exe()`, via `base_pty_env`) — hooks and skills never hardcode a path, so the config stays portable across machines and correct under `cargo run`. `pid_is_alive` (a `/proc` check on Linux, `kill(pid, 0)` elsewhere) backs the startup artifact sweeps.
 
    **Session tracking.** `cmd_hook` reads the event JSON on stdin for every harness (`read_stdin_hook_event`, skipped when stdin is a tty) and forwards `session_id` + `source`. When a pushed id differs from the tab's, `handle_status_update` adopts it and persists, so a restart resumes the tab's *current* session (Claude `/clear`, `/resume`; Kimi's first learned id). `switched_tab_name` picks the name: a known id takes its recorded name; a *continued* conversation keeps the tab name — the first report after a spawn (`ClaudeTab.id_reported`, transient), a tab with no prior id, or `source == "compact"`; otherwise the tab gets the lowest free ` (N)` suffix (`next_session_name`) so the old session keeps its own label in the picker.
 
@@ -162,7 +162,7 @@ One menu model for both frontends. `App::context_menu(&MenuTarget)` builds `Vec<
 
 ### Pull requests (`src/prs/`, `src/ui/prs.rs`)
 
-Design: `docs/pr-tracking.md`. **Detect:** the Claude `PostToolUse`/`Bash` hook runs `wrk hook pr`; `cmd_hook` reads the stdin event (`read_stdin_hook_json`) and `prs::detect` returns the last `https://github.com/<o>/<r>/pull/<n>` in `tool_response.stdout` only when `tool_input.command` runs `gh pr create` (whitespace-insensitive word match) — so `gh pr view`/`list` and stray URLs never record. On a match it sends `ipc::Request::Pr(PrReport{tab, session_id, url})`; nothing is ever printed. **Store:** `App.prs: prs::PrTracker` holds `PrStore` (`$XDG_STATE_HOME/wrk/prs.json`, `prs::store_path`; `{prs:[PrRecord{project, session_id, tab_name, pr: proto::PullRequest}]}`, deduped by url, written atomically via tmp + rename). Like `store::save`, `PrStore::load`/`save` are no-ops under `cfg(test)`, and `PrTracker::new` gives the poller no `gh` under test, so tests never touch the real file or the network. `App::handle_pr_report` (`src/prs/app.rs`) resolves `tab` → project + session like `handle_status_update` (the hook's session id wins over the tab's). **Status:** `PrPoller` runs `gh pr view <url> --json …` (`fetch_status`, `parse_gh_view`: state/isDraft → `PrState`, `statusCheckRollup` → `Checks` (failing > pending > passing), `reviewDecision` → `Review`) on a worker thread, never the UI thread, one in flight per url; `App::tick_prs` (every loop pass) drains results into the store, polls every open PR once per `[prs] poll` (and a new one at once; `r` in the list → `refresh`), and prunes finished PRs whose `checked_at` is older than `[prs] keep` (`PrStore::prune`). Merged/closed PRs are never polled again. A poll error is kept on `PrTracker.error` (shown in the list) and pushed to the status bar once per change. **Plugins:** after each successful `PluginEvent::Projects`, a plugin whose cached caps have `prs` gets `Job::ListPrs` (`poll_plugin_prs`) → `PluginEvent::Prs` → `PrTracker::set_plugin` (in memory; a failure keeps the last answer; not polled by wrk). `PrTracker::rows` merges plugin PRs (project key `remote::key(plugin, id)`, a URL both know is the plugin's) and local ones into `PrRow{project, session, source: Local|Plugin, session_live, pr}`, newest first. **UI:** `prs::markers` → `(project key, session id) → PrMarker{count, urgency}` passed to `ui::project_view`, which sets `SessionInfo.pr` on live and persisted session rows; `ProjectSidebar::row_line` appends `⇡`/`⇡N` colored by `PrUrgency` (`ui::prs::urgency_color`). `GlobalAction::PullRequests` (Alt+g) → `open_pr_list` → `ModalState::PullRequests(PrListModal)`, whose rows `refresh_pr_list` rebuilds whenever the data changes; keys go to `App::pr_list_key` (checked first in `handle_modal_key`): Enter / `o` → `open_url` (xdg-open, shared with the link picker); `s` → `focus_target` on the session's tab (`pr_session_tab`: live tabs, else persisted/listed sessions), else `open_project`; `y` → `copy_to_clipboard`; `m` → show finished PRs older than `SHOW_FINISHED_FOR` (7 days); `/` → filter. `[prs] enabled` (default true) gates recording, polling, markers and the list.
+Design: `docs/pr-tracking.md`. **Detect:** the Claude `PostToolUse`/`Bash` hook runs `wrk hook pr`; `cmd_hook` reads the stdin event (`read_stdin_hook_json`) and `prs::detect` returns the last `https://github.com/<o>/<r>/pull/<n>` in `tool_response.stdout` only when `tool_input.command` runs `gh pr create` (whitespace-insensitive word match) — so `gh pr view`/`list` and stray URLs never record. On a match it sends `ipc::Request::Pr(PrReport{tab, session_id, url})`; nothing is ever printed. **Store:** `App.prs: prs::PrTracker` holds `PrStore` (`$XDG_STATE_HOME/wrk/prs.json`, `prs::store_path`; `{prs:[PrRecord{project, session_id, tab_name, pr: proto::PullRequest}]}`, deduped by url, written atomically via tmp + rename). Like `store::save`, `PrStore::load`/`save` are no-ops under `cfg(test)`, and `PrTracker::new` gives the poller no `gh` under test, so tests never touch the real file or the network. `App::handle_pr_report` (`src/prs/app.rs`) resolves `tab` → project + session like `handle_status_update` (the hook's session id wins over the tab's). **Status:** `PrPoller` runs `gh pr view <url> --json …` (`fetch_status`, `parse_gh_view`: state/isDraft → `PrState`, `statusCheckRollup` → `Checks` (failing > pending > passing), `reviewDecision` → `Review`) on a worker thread, never the UI thread, one in flight per url; `App::tick_prs` (every loop pass) drains results into the store, polls every open PR once per `[prs] poll` (and a new one at once; `r` in the list → `refresh`), and prunes finished PRs whose `checked_at` is older than `[prs] keep` (`PrStore::prune`). Merged/closed PRs are never polled again. A poll error is kept on `PrTracker.error` (shown in the list) and pushed to the status bar once per change. **Plugins:** after each successful `PluginEvent::Projects`, a plugin whose cached caps have `prs` gets `Job::ListPrs` (`poll_plugin_prs`) → `PluginEvent::Prs` → `PrTracker::set_plugin` (in memory; a failure keeps the last answer; not polled by wrk). `PrTracker::rows` merges plugin PRs (project key `remote::key(plugin, id)`, a URL both know is the plugin's) and local ones into `PrRow{project, session, source: Local|Plugin, session_live, pr}`, newest first. **UI:** `prs::markers` → `(project key, session id) → PrMarker{count, urgency}` passed to `ui::project_view`, which sets `SessionInfo.pr` on live and persisted session rows; `ProjectSidebar::row_line` appends `⇡`/`⇡N` colored by `PrUrgency` (`ui::prs::urgency_color`). `GlobalAction::PullRequests` (Alt+g) → `open_pr_list` → `ModalState::PullRequests(PrListModal)`, whose rows `refresh_pr_list` rebuilds whenever the data changes; keys go to `App::pr_list_key` (checked first in `handle_modal_key`): Enter / `o` → `open_url` (`open` on macOS, else xdg-open; shared with the link picker); `s` → `focus_target` on the session's tab (`pr_session_tab`: live tabs, else persisted/listed sessions), else `open_project`; `y` → `copy_to_clipboard`; `m` → show finished PRs older than `SHOW_FINISHED_FOR` (7 days); `/` → filter. `[prs] enabled` (default true) gates recording, polling, markers and the list.
 
 ### File transfers (`src/transfer/`)
 
@@ -200,7 +200,7 @@ frontends tick identically) plus thin wrappers over `App` internals the GUI
 needs. Keys go through the TUI's own `handle_key`: `keys::to_key_event`
 turns a GPUI `Keystroke` into a crossterm `KeyEvent`, so every binding, modal
 and passthrough rule is shared; the GUI adds only window keys (Ctrl+Shift+C/V,
-Ctrl+,, Ctrl+=/-/0, Shift+PgUp/PgDn). `wrk-gui` with a subcommand is the wrk
+Ctrl+,, Ctrl+=/-/0, Shift+PgUp/PgDn; on macOS the ⌘ scheme below). `wrk-gui` with a subcommand is the wrk
 CLI (`run_cli_with(run_window)`), so the `$WRK_BIN hook …` it exports works.
 The clipboard goes through `frontend::set_clipboard_sink` (falls back to OSC
 52 in the TUI). A 16 ms GPUI timer runs `Workspace::tick`, which sizes PTYs
@@ -219,6 +219,30 @@ and a diagram's hairlines vanish; vector pictures stop shrinking at
 `assets/fonts`), with per-panel glass (`theme.rs`: `Panel`, `Glass`,
 `Preset`) stored in `~/.config/wrk/gui.toml` (`config.rs`). The review overlay
 and image viewer are opaque (`panel_solid`): they cover the workspace.
+
+**macOS** (design: `docs/gui-macos.md`). Builds with only the Command Line
+Tools (gpui's `runtime_shaders` on macOS). Config lives in `~/.config/wrk`
+there too (`store::config_dir`/`xdg_dir`, not `directories`' Application
+Support). `config::Shortcuts` picks the scheme (`mac`, the default on macOS,
+or `standard`): `shortcuts.rs` declares every window command once (the
+`commands!` macro → gpui action + `Command` + menu label + `GlobalAction`),
+its mac chords, the menu bar (`menus`) and the settings list (`KEY_LIST`);
+`commands.rs` (`Workspace::run_command`) runs them, core ones via
+`frontend::run_global`. `apply_to_keymap` uses `KeyMap::hand_over`/`relabel`
+so the core neither sees the `Alt+` chords the mac scheme took nor shows them
+in hints (they read `⌘T`). `keys::to_key_event` takes `KeyOptions`: ⌘ never
+reaches the core, and Option is Meta or a composed character per
+`option_as_alt` and the side held (`macos::option_keys`). `macos.rs` is the
+AppKit glue (objc/cocoa): app name via `CFBundleName`, Dock icon rasterized
+from `assets/wrk-macos.svg`, About panel, header drag, window blur radius
+(`CGSSetWindowBackgroundBlurRadius`, the `blur` setting), screen frame.
+`platform.rs` holds the cross-platform shims (primary selection,
+`link_modifier` ⌘ vs Ctrl, `is_context_click`). Testing on a Mac: launch with
+`HOME` pointed at a scratch dir holding `.config/wrk` (never the real one),
+`screencapture` for screenshots (`-l <window id>` works even while the screen
+is locked), and CGEvent-posting helpers (keys via `postToPid`, mouse and
+wheel via the HID tap) or System Events for menus; keep the display awake
+(`caffeinate -d`).
 
 **Running it headless** (no display, e.g. on the wrk-vm host): Xvfb shows a
 black window (GPUI's X11 path never presents there), so use a headless

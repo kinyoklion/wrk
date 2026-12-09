@@ -21,12 +21,17 @@ use crate::workspace::{HEADER_HEIGHT, STATUS_HEIGHT, Workspace};
 
 const RESIZE_BORDER: f32 = 6.0;
 
+/// The header's left inset on macOS: the three traffic lights (placed by
+/// `TRAFFIC_LIGHTS` in main.rs) and the gap after them.
+pub const TRAFFIC_LIGHTS_WIDTH: f32 = 80.0;
+
 impl Workspace {
     pub fn render_header(
         &self,
         theme: &Theme,
         decorations: Decorations,
         maximized: bool,
+        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let client_side = matches!(decorations, Decorations::Client { .. });
@@ -50,8 +55,11 @@ impl Workspace {
             .items_center()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
-            .pl(px(if cfg!(target_os = "macos") {
-                78.0
+            // On macOS the traffic lights sit in the header (a transparent
+            // title bar, see main.rs); leave them room, with Apple's spacing
+            // before the first control. Full screen hides them.
+            .pl(px(if cfg!(target_os = "macos") && !fullscreen {
+                TRAFFIC_LIGHTS_WIDTH
             } else {
                 14.0
             }))
@@ -60,6 +68,20 @@ impl Workspace {
             .bg(theme.panel(Panel::Chrome))
             .border_b_1()
             .border_color(theme.edge)
+            .when(cfg!(target_os = "macos"), |header| {
+                // The whole header moves the window, not only the native
+                // title bar's top 28 pt, and a double-click does what System
+                // Settings says (zoom, minimize or nothing). Buttons stop
+                // their own mouse-downs, so they still click.
+                header.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                    if event.click_count == 2 {
+                        window.titlebar_double_click();
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        crate::macos::start_window_drag(window);
+                    }
+                })
+            })
             .when(client_side, |header| {
                 header.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                     match resize_edge(event.position, window.viewport_size()) {

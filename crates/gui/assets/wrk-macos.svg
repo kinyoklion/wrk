@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- wrk.svg redrawn on Apple's macOS icon grid: an 824 px body centred on
+       a 1024 px canvas, a soft shadow beneath it, lit from above. The
+       drawing is the same: a smoked-glass terminal with a sidebar rail and
+       session dots in the three ribbon inks. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262C35"/>
+      <stop offset="1" stop-color="#111418"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.10"/>
+      <stop offset="0.45" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <!-- Body, with its drop shadow. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)" filter="url(#shadow)"/>
+  <g clip-path="url(#clip)">
+    <!-- The sidebar rail: denser glass down the left. -->
+    <rect x="100" y="100" width="265" height="824" fill="#fff" fill-opacity="0.07"/>
+    <!-- Light from above. -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
+  </g>
+  <!-- A faint glass edge so the body holds up on dark backgrounds. -->
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#fff" stroke-opacity="0.16" stroke-width="8"/>
+  <!-- Session dots: ready, working, needs you. -->
+  <circle cx="232" cy="335" r="37" fill="#6FC594"/>
+  <circle cx="232" cy="483" r="37" fill="#E7B04B"/>
+  <circle cx="232" cy="630" r="37" fill="#FF6F7A"/>
+  <!-- The terminal: a prompt and a cursor. -->
+  <path d="M468 400l103 88-103 88" fill="none" stroke="#F2F2EE" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="615" y="541" width="177" height="52" rx="26" fill="#F2F2EE"/>
+</svg>

@@ -2,7 +2,8 @@
 
 A terminal UI for juggling several concurrent Claude Code sessions, one per
 project — and a desktop window, `wrk-gui`, over the same projects and sessions
-(see [Desktop window](#desktop-window-wrk-gui)). Linux-only, native rendering (via your terminal), built on
+(see [Desktop window](#desktop-window-wrk-gui), which also runs on macOS). The TUI is
+Linux-first, native rendering (via your terminal), built on
 [Ratatui](https://ratatui.rs) + [alacritty_terminal](https://crates.io/crates/alacritty_terminal)
 + [portable-pty](https://crates.io/crates/portable-pty).
 
@@ -143,7 +144,7 @@ the same `projects.toml`, `settings.toml`, sessions, plugins, hooks, pull
 requests, reviews, widgets and API, and the same keyboard shortcuts, plus the
 mouse — click and double-click in the sidebar and tab strip, a split divider
 and sidebar edge to drag, text selection (click, double-click for a word, triple for a line), Ctrl+click
-links, files dropped onto a pane. Documents are typeset with real fonts,
+(⌘+click on a Mac) links, files dropped onto a pane. Documents are typeset with real fonts,
 highlighted code and rendered Mermaid diagrams. The TUI keeps working; run
 either.
 
@@ -159,14 +160,51 @@ and the development files for xkbcommon (+x11), Wayland, Vulkan, fontconfig,
 freetype and xcb; `packaging/build-packages.sh` lists the Debian and Fedora
 names. It runs on Wayland and X11 with a Vulkan driver.
 
-Window-only keys: `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, `Ctrl+,`
+### On macOS
+
+`wrk-gui` builds from source with just Apple's Command Line Tools and Rust (no
+Xcode: gpui compiles its Metal shaders when the window opens):
+
+```sh
+xcode-select --install                     # once, if `cc` isn't there yet
+curl https://sh.rustup.rs -sSf | sh        # Rust, if you don't have it
+cargo install --path crates/gui --locked   # → ~/.cargo/bin/wrk-gui
+wrk-gui
+```
+
+It behaves like a Mac app: the traffic lights sit in wrk's header (the whole
+header drags the window; a double-click does what System Settings says), there
+is a menu bar with every command, a Dock icon, ⌘+click opens links and
+Ctrl+click is a right-click. Config is read from `~/.config/wrk` as on Linux
+(or `$XDG_CONFIG_HOME/wrk`). Two keyboard schemes, chosen under Settings →
+Keyboard (`shortcuts` in `gui.toml`):
+
+* **Mac** (the default on macOS): wrk's commands are on ⌘ with Mac
+  conventions — ⌘T / ⌘W new and close session, ⇧⌘[ / ⇧⌘] previous and next,
+  ⌘1–⌘9 a session, ⌘O open a document, ⌃⌘S the sidebar, ⌥⌘1/2/3 focus, ⌘C /
+  ⌘V, ⌘= / ⌘- / ⌘0, ⌘, settings — and the rest are ⇧⌘ plus the TUI's letter
+  (`Alt+g` → ⇧⌘G pull requests, ⇧⌘E widgets, ⇧⌘U links, ⇧⌘P send files).
+  Option belongs to the terminal: by default the left Option key sends Meta
+  (readline's word motion, Claude Code's Option+Enter) and the right one types
+  characters (é, ∫); `option_as_alt = "none" | "left" | "right" | "both"`.
+* **wrk (Alt)**: the TUI's keys, as on Linux, with Option as Alt (and the
+  `[keys.global]` overrides in `settings.toml`). ⌘Q, ⌘H, ⌘M, ⌘C and ⌘V still
+  work.
+
+The blur behind see-through panels is drawn by macOS, at the strength of the
+**Blur** setting (`blur`, 0–1). Packaging as an `.app` and a DMG is still to
+come. Design notes: `docs/gui-macos.md`.
+
+### Window keys and look
+
+Window-only keys (Linux; on a Mac see above): `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, `Ctrl+,`
 settings, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` terminal text size, `Shift+PgUp` /
 `Shift+PgDn` scroll back. Its look is set in the settings panel and saved to
 `~/.config/wrk/gui.toml`: light, dark or the system's appearance, and for each
 panel (header and status bar, sidebar, agent terminals, shell, documents,
-dialogs) how transparent and how frosted it is. The blur behind a see-through
-panel is your compositor's (KDE, Hyprland, SwayFX); frost is drawn by wrk and
-keeps text legible where there is none. `wrk-gui <subcommand>` is the wrk CLI,
+dialogs) how transparent and how frosted it is. On Linux the blur behind a
+see-through panel is your compositor's (KDE, Hyprland, SwayFX); frost is drawn
+by wrk and keeps text legible where there is none. `wrk-gui <subcommand>` is the wrk CLI,
 so hooks installed from either work with both. Design notes: `docs/gui.md`.
 
 ## Standalone markdown viewer (`wrk-md`)
