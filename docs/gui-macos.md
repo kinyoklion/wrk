@@ -6,6 +6,22 @@ macOS from a source install, and make it behave like a Mac app. Packaging
 the open questions are at the end; where the implementation differs from the
 first proposal, this document says what was built.
 
+## Screenshots
+
+The window, with the traffic lights in wrk's header and the desktop blurred
+behind it:
+
+![wrk-gui on macOS](images/gui-macos-window.png)
+
+| | |
+| --- | --- |
+| ![The Session menu](images/gui-macos-menu.png) | ![Ctrl+click on a terminal](images/gui-macos-context-menu.png) |
+| The menu bar, with the Mac scheme's chords | Ctrl+click is a right-click |
+| ![Settings → Keyboard](images/gui-macos-settings.png) | ![Settings → Glass → Blur](images/gui-macos-blur.png) |
+| The scheme and Option settings | The Blur setting |
+
+![About wrk](images/gui-macos-about.png)
+
 ## Where things stood
 
 Before this work, on macOS 27.2 (arm64) in the wrk VM:

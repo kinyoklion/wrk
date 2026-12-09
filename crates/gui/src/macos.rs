@@ -100,25 +100,32 @@ pub fn set_app_icon(png: &[u8]) {
 /// The standard About panel, with the app icon.
 pub fn show_about_panel(name: &str, version: &str, credits: &str) {
     unsafe {
-        let keys = [
+        let app = ns_app();
+        let credits_text: id = msg_send![class!(NSAttributedString), alloc];
+        let credits_text: id = msg_send![credits_text, initWithString: ns_string(credits)];
+        let mut keys = vec![
             ns_string("ApplicationName"),
             ns_string("ApplicationVersion"),
             ns_string("Version"),
             ns_string("Credits"),
         ];
-        let credits_text: id = msg_send![class!(NSAttributedString), alloc];
-        let credits_text: id = msg_send![credits_text, initWithString: ns_string(credits)];
-        let values = [
+        let mut values = vec![
             ns_string(name),
             ns_string(version),
             ns_string(""),
             credits_text,
         ];
+        // Without a bundle the panel would show a folder: give it the icon
+        // `set_app_icon` set.
+        let icon: id = msg_send![app, applicationIconImage];
+        if icon != nil {
+            keys.push(ns_string("ApplicationIcon"));
+            values.push(icon);
+        }
         let options: id = msg_send![class!(NSDictionary),
             dictionaryWithObjects: values.as_ptr()
             forKeys: keys.as_ptr()
             count: keys.len()];
-        let app = ns_app();
         let _: () = msg_send![app, orderFrontStandardAboutPanelWithOptions: options];
         let _: () = msg_send![app, activateIgnoringOtherApps: cocoa::base::YES];
     }
