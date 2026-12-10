@@ -6793,6 +6793,78 @@ mod tests {
     }
 
     #[test]
+    fn a_frontend_knows_when_a_text_field_has_the_keyboard() {
+        let mut app = empty_app();
+        app.focus = Focus::Claude;
+        assert!(!crate::frontend::text_field_focused(&app), "a pane");
+        projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(
+            crate::frontend::text_field_focused(&app),
+            "the sidebar filter"
+        );
+        app.sidebar.leave_filter();
+        app.sidebar.stop_filter();
+        assert!(
+            !crate::frontend::text_field_focused(&app),
+            "the sidebar list"
+        );
+
+        // A dialog: its text fields, not its provider row or a y/n prompt.
+        let mut add = ui::modal::AddProjectModal::new(vec!["boxes".into()]);
+        app.modal = Some(ModalState::Add(add.clone()));
+        assert!(crate::frontend::text_field_focused(&app));
+        add.focus = crate::AddField::Provider;
+        app.modal = Some(ModalState::Add(add));
+        assert!(!crate::frontend::text_field_focused(&app));
+        app.modal = Some(ModalState::ConfirmQuit(ui::modal::ConfirmQuitModal));
+        assert!(!crate::frontend::text_field_focused(&app));
+    }
+
+    #[test]
+    fn super_editing_keys_reach_a_dialog_field() {
+        // What the desktop window sends for ⌘←/⌘→/⌘⌫/⌘A on a Mac.
+        let mut app = empty_app();
+        app.modal = Some(ModalState::Add(ui::modal::AddProjectModal::default()));
+        let body = Rect::new(0, 0, 80, 24);
+        let key = |app: &mut App, code| {
+            crate::frontend::key(app, KeyEvent::new(code, KeyModifiers::SUPER), body).unwrap();
+        };
+        for c in "~/old/new".chars() {
+            crate::frontend::key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                body,
+            )
+            .unwrap();
+        }
+        let path = |app: &App| match &app.modal {
+            Some(ModalState::Add(m)) => (m.path_input.to_string(), m.path_input.cursor()),
+            _ => panic!("the dialog stays open"),
+        };
+        key(&mut app, KeyCode::Left);
+        assert_eq!(path(&app), ("~/old/new".into(), 0));
+        key(&mut app, KeyCode::Right);
+        for _ in 0..3 {
+            crate::frontend::key(
+                &mut app,
+                KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+                body,
+            )
+            .unwrap();
+        }
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(path(&app), ("new".into(), 0));
+        key(&mut app, KeyCode::Char('a'));
+        crate::frontend::key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            body,
+        )
+        .unwrap();
+        assert_eq!(path(&app), ("x".into(), 1));
+    }
+
+    #[test]
     fn dialog_fields_edit_at_the_cursor_and_take_clicks() {
         let mut app = empty_app();
         app.modal = Some(ModalState::Add(ui::modal::AddProjectModal::default()));

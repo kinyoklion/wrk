@@ -28,6 +28,26 @@ impl KeyOptions {
     };
 }
 
+/// On a Mac, the ⌘ chords that edit a text field — ⌘A selects all, ⌘←/⌘→
+/// go to the ends, ⌘⌫ deletes to the start — as the `SUPER` key events
+/// `TextInput::handle_key` takes. `None` for any other stroke. Only for while
+/// a text field has the keyboard: elsewhere ⌘ stays the menu's
+/// (`to_key_event` drops it).
+pub fn mac_text_edit_key(stroke: &Keystroke) -> Option<KeyEvent> {
+    let m = stroke.modifiers;
+    if !m.platform || m.control || m.alt || m.shift || m.function {
+        return None;
+    }
+    let code = match stroke.key.as_str() {
+        "a" => KeyCode::Char('a'),
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "backspace" => KeyCode::Backspace,
+        _ => return None,
+    };
+    Some(event(code, KeyModifiers::SUPER))
+}
+
 /// The crossterm event for `stroke`, or `None` for a key the TUI has no name
 /// for (a bare modifier, media keys) or that isn't the core's (⌘ on a Mac).
 pub fn to_key_event(stroke: &Keystroke, opts: KeyOptions) -> Option<KeyEvent> {
@@ -216,6 +236,35 @@ mod tests {
         // A dead key: the accent, without its trailing no-break space.
         let e = to_key_event(&stroke("n", Some("˜\u{a0}"), alt()), MAC_TYPES).unwrap();
         assert_eq!(e, KeyEvent::new(KeyCode::Char('˜'), KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn mac_command_editing_keys_map_to_super_for_text_fields() {
+        let cmd = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        for (key, code) in [
+            ("a", KeyCode::Char('a')),
+            ("left", KeyCode::Left),
+            ("right", KeyCode::Right),
+            ("backspace", KeyCode::Backspace),
+        ] {
+            let e = mac_text_edit_key(&stroke(key, None, cmd)).unwrap();
+            assert_eq!(e, KeyEvent::new(code, KeyModifiers::SUPER), "⌘{key}");
+            // Without a text field they stay the menu's.
+            assert!(to_key_event(&stroke(key, None, cmd), MAC_META).is_none());
+        }
+        // Other ⌘ chords, and these keys without ⌘ or with more held, aren't.
+        assert!(mac_text_edit_key(&stroke("k", Some("k"), cmd)).is_none());
+        assert!(mac_text_edit_key(&stroke("left", None, Modifiers::default())).is_none());
+        let cmd_shift = Modifiers {
+            platform: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(mac_text_edit_key(&stroke("left", None, cmd_shift)).is_none());
+        assert!(mac_text_edit_key(&stroke("left", None, alt())).is_none());
     }
 
     #[test]

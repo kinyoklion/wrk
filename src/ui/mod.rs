@@ -1053,6 +1053,26 @@ pub enum ModalState {
 }
 
 impl ModalState {
+    /// Whether the dialog's keyboard focus is on one of its text fields.
+    pub fn text_field_focused(&self) -> bool {
+        match self {
+            ModalState::Add(m) => m.focus != modal::AddField::Provider,
+            ModalState::OpenMarkdown(_)
+            | ModalState::SendFiles(_)
+            | ModalState::UrlPicker(_)
+            | ModalState::WidgetPicker(_) => true,
+            ModalState::ClaudeTabPicker(m) => m.name_focused,
+            ModalState::PluginForm(m) => m.text_focused(),
+            ModalState::PullRequests(m) => m.filtering,
+            ModalState::ReceivedFiles(m) => m.filtering,
+            ModalState::ConfirmDelete(_)
+            | ModalState::ConfirmUnload(_)
+            | ModalState::ConfirmQuit(_)
+            | ModalState::Prompt(_)
+            | ModalState::ContextMenu(_) => false,
+        }
+    }
+
     /// A left click at (`col`, `row`): when it's on one of the dialog's text
     /// fields (as last drawn), focus that field and put its cursor under the
     /// pointer. Says whether it was.

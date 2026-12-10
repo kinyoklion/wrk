@@ -178,6 +178,15 @@ impl PluginFormModal {
         self.settle_focus();
     }
 
+    /// Whether a text field has the keyboard (not a select, and no submit
+    /// in flight).
+    pub fn text_focused(&self) -> bool {
+        !self.submitting
+            && self
+                .focused_field()
+                .is_some_and(|f| f.kind == FieldKind::Text)
+    }
+
     /// The focused text field's value, for typing into.
     pub fn input_mut(&mut self) -> Option<&mut TextInput> {
         if self.submitting || self.focused_field()?.kind != FieldKind::Text {
