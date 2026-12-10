@@ -572,6 +572,8 @@ fn cmd_ls() -> Result<()> {
 /// this for unquoted CLI args, but paths typed into wrk's modals — or quoted
 /// arguments — reach us with the `~` literal, so `canonicalize` would fail.
 /// Anything else (absolute or relative) is returned unchanged.
+///
+/// See [`relative_base`] for where a relative result is taken from.
 fn expand_tilde(input: &str) -> PathBuf {
     if input == "~" {
         if let Ok(home) = std::env::var("HOME") {
@@ -583,6 +585,17 @@ fn expand_tilde(input: &str) -> PathBuf {
         }
     }
     PathBuf::from(input)
+}
+
+/// The directory a relative path typed into a dialog is taken from: wrk's
+/// working directory, unless that is `/` (or unreadable), as it is for a
+/// desktop-launched `wrk-gui` (macOS LaunchServices starts apps there), in
+/// which case `$HOME`, which is what the dialog's `~/projects/…` hint implies.
+fn relative_base(cwd: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    match cwd {
+        Some(cwd) if cwd.parent().is_some() => cwd,
+        cwd => home.or(cwd).unwrap_or_else(|| PathBuf::from("/")),
+    }
 }
 
 fn cmd_add(path: &Path, name: Option<String>) -> Result<()> {
@@ -4476,7 +4489,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     match app.modal.as_mut().unwrap() {
         ModalState::Add(m) => match key.code {
             KeyCode::Esc => {
-                consumed_modal = Some(());
+                if !m.cancel_create() {
+                    consumed_modal = Some(());
+                }
             }
             KeyCode::Tab => m.toggle_focus(),
             // ←/→ cycle the provider when its row is focused.
@@ -4500,11 +4515,15 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                 let path = expand_tilde(m.path_input.trim());
                 let name_input = m.name_input.trim().to_string();
                 let provider = m.selected_provider();
-                let result = (|| -> Result<()> {
-                    let abs = path.canonicalize()?;
-                    if !abs.is_dir() {
-                        return Err(anyhow::anyhow!("{} is not a directory", abs.display()));
-                    }
+                let result = (|| -> Result<bool> {
+                    let cwd = relative_base(
+                        std::env::current_dir().ok(),
+                        std::env::var_os("HOME").map(PathBuf::from),
+                    );
+                    // A missing directory is confirmed first (`create_dir`).
+                    let Some(abs) = m.resolve_dir(&path, &cwd)? else {
+                        return Ok(false);
+                    };
                     let name = if name_input.is_empty() {
                         abs.file_name()
                             .and_then(|s| s.to_str())
@@ -4528,14 +4547,15 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                         remote: None,
                     })?;
                     store::save(&store)?;
-                    Ok(())
+                    Ok(true)
                 })();
                 match result {
-                    Ok(()) => {
+                    Ok(true) => {
                         consumed_modal = Some(());
                         app.reload_store()?;
                     }
-                    Err(e) => m.error = Some(e.to_string()),
+                    Ok(false) => {}
+                    Err(e) => m.error = Some(format!("{e:#}")),
                 }
             }
             _ => {}
@@ -5706,6 +5726,23 @@ mod tests {
 
     fn empty_app() -> App {
         App::new(ProjectStore::default(), Settings::default())
+    }
+
+    #[test]
+    fn relative_paths_in_dialogs_skip_a_root_working_directory() {
+        let home = Some(PathBuf::from("/home/u"));
+        let cwd = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(
+            super::relative_base(cwd("/work"), home.clone()),
+            PathBuf::from("/work")
+        );
+        // A desktop-launched wrk-gui runs in `/`: use $HOME instead.
+        assert_eq!(
+            super::relative_base(cwd("/"), home.clone()),
+            PathBuf::from("/home/u")
+        );
+        assert_eq!(super::relative_base(None, home), PathBuf::from("/home/u"));
+        assert_eq!(super::relative_base(cwd("/"), None), PathBuf::from("/"));
     }
 
     #[test]

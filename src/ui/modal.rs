@@ -4,6 +4,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Widget};
 
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+
 use crate::session::DiscoveredSession;
 use crate::settings::{HarnessKind, Theme};
 use crate::ui::bordered;
@@ -152,6 +156,10 @@ pub struct AddProjectModal {
     /// name. `provider_idx` indexes it.
     pub providers: Vec<String>,
     pub provider_idx: usize,
+    /// A directory that doesn't exist yet and that Enter will create: set by
+    /// the first Enter on a missing path ([`AddProjectModal::resolve_dir`]),
+    /// cleared by any edit or Esc.
+    pub create_dir: Option<PathBuf>,
 }
 
 impl Default for AddProjectModal {
@@ -163,6 +171,7 @@ impl Default for AddProjectModal {
             error: None,
             providers: vec!["internal".to_string()],
             provider_idx: 0,
+            create_dir: None,
         }
     }
 }
@@ -196,6 +205,7 @@ impl AddProjectModal {
 
     /// Cycle the provider selection by `delta` (±1), wrapping.
     pub fn cycle_provider(&mut self, delta: isize) {
+        self.create_dir = None;
         let n = self.providers.len() as isize;
         if n == 0 {
             return;
@@ -213,13 +223,50 @@ impl AddProjectModal {
     }
 
     /// The text field under focus, or `None` when the non-text provider row is
-    /// focused (so key/paste handlers skip it).
+    /// focused (so key/paste handlers skip it). Editing withdraws a pending
+    /// create confirmation, so Enter asks again for whatever the path becomes.
     pub fn current_input_mut(&mut self) -> Option<&mut String> {
+        self.create_dir = None;
         match self.focus {
             AddField::Path => Some(&mut self.path_input),
             AddField::Name => Some(&mut self.name_input),
             AddField::Provider => None,
         }
+    }
+
+    /// The project directory for `path` (tilde already expanded; a relative
+    /// path is taken from `cwd`), on Enter. An existing directory resolves at
+    /// once. A missing one is asked about first: the first Enter records it in
+    /// `create_dir` and returns `Ok(None)`; Enter again on the same path
+    /// creates it (and any missing parents) and resolves it.
+    pub fn resolve_dir(&mut self, path: &Path, cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
+        if path.as_os_str().is_empty() {
+            anyhow::bail!("enter a directory");
+        }
+        let path = cwd.join(path);
+        if !path.exists() {
+            if self.create_dir.as_deref() != Some(path.as_path()) {
+                self.error = None;
+                self.create_dir = Some(path);
+                return Ok(None);
+            }
+            std::fs::create_dir_all(&path)
+                .with_context(|| format!("creating {}", path.display()))?;
+        }
+        self.create_dir = None;
+        let abs = path
+            .canonicalize()
+            .with_context(|| format!("resolving {}", path.display()))?;
+        if !abs.is_dir() {
+            anyhow::bail!("{} is not a directory", abs.display());
+        }
+        Ok(Some(abs))
+    }
+
+    /// Esc: back out of a pending create confirmation. Returns false when
+    /// there was none (so Esc closes the dialog).
+    pub fn cancel_create(&mut self) -> bool {
+        self.create_dir.take().is_some()
     }
 
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) -> Position {
@@ -291,6 +338,16 @@ impl AddProjectModal {
             Line::from(vec![Span::styled(
                 err.clone(),
                 Style::default().fg(theme.error),
+            )])
+        } else if let Some(dir) = &self.create_dir {
+            Line::from(vec![Span::styled(
+                format!(
+                    "{} doesn't exist   Enter: create it   Esc: back",
+                    dir.display()
+                ),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
             )])
         } else if self.focus == AddField::Provider {
             Line::from("←/→: choose provider   Tab: switch field   Enter: add   Esc: cancel")
@@ -926,4 +983,67 @@ pub(crate) fn centered_rect(width_pct: u16, height_pct: u16, area: Rect) -> Rect
         ])
         .split(v[1]);
     h[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_existing_directory_resolves_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = AddProjectModal::default();
+        let abs = m.resolve_dir(tmp.path(), Path::new("/")).unwrap();
+        assert_eq!(abs, Some(tmp.path().canonicalize().unwrap()));
+        assert_eq!(m.create_dir, None);
+    }
+
+    #[test]
+    fn a_missing_directory_is_created_only_after_a_second_enter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = AddProjectModal::default();
+        // Relative paths are taken from the working directory.
+        let rel = Path::new("new/nested");
+        let want = tmp.path().join(rel);
+        assert_eq!(m.resolve_dir(rel, tmp.path()).unwrap(), None);
+        assert_eq!(m.create_dir.as_deref(), Some(want.as_path()));
+        assert!(!want.exists(), "asking must not create anything");
+
+        // Confirmed: created, with its parents.
+        let abs = m.resolve_dir(rel, tmp.path()).unwrap();
+        assert_eq!(abs, Some(want.canonicalize().unwrap()));
+        assert!(want.is_dir());
+        assert_eq!(m.create_dir, None);
+    }
+
+    #[test]
+    fn editing_or_esc_withdraws_the_confirmation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing");
+        let mut m = AddProjectModal::default();
+        assert_eq!(m.resolve_dir(&missing, tmp.path()).unwrap(), None);
+        m.current_input_mut().unwrap().push('x');
+        assert_eq!(m.create_dir, None);
+        // So the next Enter asks again rather than creating.
+        assert_eq!(m.resolve_dir(&missing, tmp.path()).unwrap(), None);
+        assert!(m.cancel_create());
+        assert!(!m.cancel_create(), "a second Esc closes the dialog");
+        assert_eq!(m.resolve_dir(&missing, tmp.path()).unwrap(), None);
+        assert!(!missing.exists());
+
+        // Confirming a different path than the one asked about asks again.
+        let other = tmp.path().join("other");
+        assert_eq!(m.resolve_dir(&other, tmp.path()).unwrap(), None);
+        assert!(!other.exists() && !missing.exists());
+    }
+
+    #[test]
+    fn a_file_is_not_a_project_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("f");
+        std::fs::write(&file, "").unwrap();
+        let mut m = AddProjectModal::default();
+        let err = m.resolve_dir(&file, tmp.path()).unwrap_err();
+        assert!(err.to_string().contains("is not a directory"));
+    }
 }

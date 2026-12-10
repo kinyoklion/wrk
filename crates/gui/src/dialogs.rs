@@ -302,6 +302,13 @@ impl Workspace {
                 if let Some(e) = &m.error {
                     body.push(note(e.clone(), theme.ink.red));
                 }
+                let creating = m.create_dir.is_some();
+                if let Some(dir) = &m.create_dir {
+                    body.push(note(
+                        format!("{} doesn't exist yet. Create it?", dir.display()),
+                        theme.text,
+                    ));
+                }
                 dialog(
                     theme,
                     460.0,
@@ -309,8 +316,16 @@ impl Workspace {
                     body,
                     Some(key_buttons(
                         &[
-                            ("Cancel", KeyCode::Esc, false),
-                            ("Add", KeyCode::Enter, true),
+                            (
+                                if creating { "Back" } else { "Cancel" },
+                                KeyCode::Esc,
+                                false,
+                            ),
+                            (
+                                if creating { "Create folder" } else { "Add" },
+                                KeyCode::Enter,
+                                true,
+                            ),
                         ],
                         theme,
                         cx,
