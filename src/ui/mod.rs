@@ -1,4 +1,5 @@
 pub mod form;
+pub mod input;
 pub mod modal;
 pub mod projects;
 pub mod prompt;
@@ -1049,6 +1050,76 @@ pub enum ModalState {
     ReceivedFiles(received::ReceivedListModal),
     /// A context menu (a right-click, or `m` in the sidebar).
     ContextMenu(crate::menu::ContextMenu),
+}
+
+impl ModalState {
+    /// Whether the dialog's keyboard focus is on one of its text fields.
+    pub fn text_field_focused(&self) -> bool {
+        match self {
+            ModalState::Add(m) => m.focus != modal::AddField::Provider,
+            ModalState::OpenMarkdown(_)
+            | ModalState::SendFiles(_)
+            | ModalState::UrlPicker(_)
+            | ModalState::WidgetPicker(_) => true,
+            ModalState::ClaudeTabPicker(m) => m.name_focused,
+            ModalState::PluginForm(m) => m.text_focused(),
+            ModalState::PullRequests(m) => m.filtering,
+            ModalState::ReceivedFiles(m) => m.filtering,
+            ModalState::ConfirmDelete(_)
+            | ModalState::ConfirmUnload(_)
+            | ModalState::ConfirmQuit(_)
+            | ModalState::Prompt(_)
+            | ModalState::ContextMenu(_) => false,
+        }
+    }
+
+    /// A left click at (`col`, `row`): when it's on one of the dialog's text
+    /// fields (as last drawn), focus that field and put its cursor under the
+    /// pointer. Says whether it was.
+    pub fn click_field(&mut self, col: u16, row: u16) -> bool {
+        match self {
+            ModalState::Add(m) => {
+                if m.path_input.click(col, row) {
+                    m.focus = modal::AddField::Path;
+                } else if m.name_input.click(col, row) {
+                    m.focus = modal::AddField::Name;
+                } else {
+                    return false;
+                }
+                true
+            }
+            ModalState::OpenMarkdown(m) => m.path_input.click(col, row),
+            ModalState::SendFiles(m) => m.path_input.click(col, row),
+            ModalState::ClaudeTabPicker(m) => {
+                let hit = m.tab_name.click(col, row);
+                if hit {
+                    m.name_focused = true;
+                }
+                hit
+            }
+            ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => m.query.click(col, row),
+            ModalState::PluginForm(m) => m.click_field(col, row),
+            ModalState::ReceivedFiles(m) => {
+                let hit = m.query.click(col, row);
+                if hit {
+                    m.filtering = true;
+                }
+                hit
+            }
+            ModalState::PullRequests(m) => {
+                let hit = m.query.click(col, row);
+                if hit {
+                    m.filtering = true;
+                }
+                hit
+            }
+            ModalState::ConfirmDelete(_)
+            | ModalState::ConfirmUnload(_)
+            | ModalState::ConfirmQuit(_)
+            | ModalState::Prompt(_)
+            | ModalState::ContextMenu(_) => false,
+        }
+    }
 }
 
 #[cfg(test)]

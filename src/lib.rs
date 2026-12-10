@@ -4167,39 +4167,43 @@ fn handle_paste(app: &mut App, content: String, body: Rect) {
         match modal {
             ModalState::Add(m) => {
                 if let Some(input) = m.current_input_mut() {
-                    input.push_str(&payload);
+                    input.insert_str(&payload);
                 }
             }
-            ModalState::OpenMarkdown(m) => m.path_input.push_str(&payload),
+            ModalState::OpenMarkdown(m) => m.path_input.insert_str(&payload),
             // Dropped files arrive as a paste: one line of paths.
             ModalState::SendFiles(m) => {
                 let line = payload.trim_end_matches('\r').replace('\r', " ");
-                if !m.path_input.is_empty() && !m.path_input.ends_with(' ') {
-                    m.path_input.push(' ');
+                let (before, after) = m.path_input.split();
+                let lead = !before.is_empty() && !before.ends_with(' ');
+                let trail = !after.is_empty() && !after.starts_with(' ');
+                if lead {
+                    m.path_input.insert(' ');
                 }
-                m.path_input.push_str(&line);
+                m.path_input.insert_str(&line);
+                if trail {
+                    m.path_input.insert(' ');
+                }
                 m.error = None;
             }
-            ModalState::ClaudeTabPicker(m) if m.name_focused => m.tab_name.push_str(&payload),
+            ModalState::ClaudeTabPicker(m) if m.name_focused => m.tab_name.insert_str(&payload),
             ModalState::PluginForm(m) => {
                 if let Some(input) = m.input_mut() {
                     // One line: an Enter in the paste isn't a submit.
-                    input.push_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
+                    input.insert_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
                 }
             }
             ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => {
-                for c in payload.chars() {
-                    m.push_char(c);
-                }
+                m.paste(&payload.replace(['\r', '\n'], " "));
             }
             ModalState::PullRequests(m) if m.filtering => {
                 m.query
-                    .push_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
+                    .insert_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
                 m.selected = 0;
             }
             ModalState::ReceivedFiles(m) if m.filtering => {
                 m.query
-                    .push_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
+                    .insert_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
                 m.selected = 0;
             }
             // ConfirmDelete is y/n only; ClaudeTabPicker with the list focused
@@ -4372,15 +4376,9 @@ fn handle_projects_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
 }
 
 fn handle_filter_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
-    let mods = key.modifiers;
-    // Ctrl, or Cmd/Super on a Mac keyboard in the desktop window.
-    let command = mods.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
-    let sidebar = &mut app.sidebar;
-    let selected = std::mem::take(&mut sidebar.filter_selected);
-    let filter = sidebar.filter.as_mut().expect("filter active");
     match key.code {
         KeyCode::Esc => {
-            sidebar.stop_filter();
+            app.sidebar.stop_filter();
             app.refresh_sidebar();
         }
         KeyCode::Enter => {
@@ -4388,47 +4386,16 @@ fn handle_filter_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             app.sidebar.stop_filter();
             app.refresh_sidebar();
         }
-        KeyCode::Char('a') if command => sidebar.filter_selected = !filter.is_empty(),
-        // Cmd+Backspace and Ctrl+U clear the line.
-        KeyCode::Backspace if mods.contains(KeyModifiers::SUPER) => {
-            filter.clear();
-            app.refresh_sidebar();
-        }
-        KeyCode::Char('u') if mods.contains(KeyModifiers::CONTROL) => {
-            filter.clear();
-            app.refresh_sidebar();
-        }
-        // Ctrl/Alt+Backspace and Ctrl+W delete a word.
-        KeyCode::Backspace if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
-            delete_word(filter, selected);
-            app.refresh_sidebar();
-        }
-        KeyCode::Char('w') if mods.contains(KeyModifiers::CONTROL) => {
-            delete_word(filter, selected);
-            app.refresh_sidebar();
-        }
-        KeyCode::Backspace => {
-            if selected {
-                filter.clear();
-            } else {
-                filter.pop();
-            }
-            app.refresh_sidebar();
-        }
-        // Other shortcuts never type their letter into the query.
-        KeyCode::Char(c)
-            if !mods
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
-        {
-            if selected {
-                filter.clear();
-            }
-            filter.push(c);
-            app.refresh_sidebar();
-        }
         KeyCode::Down => app.sidebar.select_next(),
         KeyCode::Up => app.sidebar.select_prev(),
-        _ => sidebar.filter_selected = selected,
+        // The line-editing keys (`TextInput::handle_key`); other shortcuts
+        // never type their letter into the query.
+        _ => {
+            let filter = app.sidebar.filter.as_mut().expect("filter active");
+            if filter.handle_key(key) == ui::input::Edit::Changed {
+                app.refresh_sidebar();
+            }
+        }
     }
     Ok(())
 }
@@ -4444,18 +4411,6 @@ fn menu_target_for_row(row: &ui::projects::SidebarRow) -> menu::MenuTarget {
 
 /// Delete the word before the end of `query` (and the spaces after it), or
 /// all of it when it is selected.
-fn delete_word(query: &mut String, selected: bool) {
-    if selected {
-        query.clear();
-        return;
-    }
-    let trimmed = query.trim_end().len();
-    let start = query[..trimmed]
-        .rfind(char::is_whitespace)
-        .map_or(0, |i| i + 1);
-    query.truncate(start);
-}
-
 fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     if matches!(app.modal, Some(ModalState::PullRequests(_))) {
         app.pr_list_key(key, body);
@@ -4486,6 +4441,17 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     // and the answer; and the send-files dialog's Enter.
     let mut settled: Option<(transfer::Pending, bool)> = None;
     let mut send_files = false;
+    // In a dialog with several fields, a focused text field takes the
+    // line-editing keys first; what's left (Tab, Enter, Esc, ←/→ on a
+    // selector) is the dialog's.
+    let field_took_key = match app.modal.as_mut() {
+        Some(ModalState::Add(m)) => m.edit(key),
+        Some(ModalState::PluginForm(m)) => m.edit(key),
+        _ => false,
+    };
+    if field_took_key {
+        return Ok(());
+    }
     match app.modal.as_mut().unwrap() {
         ModalState::Add(m) => match key.code {
             KeyCode::Esc => {
@@ -4500,16 +4466,6 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }
             KeyCode::Right if m.focus == AddField::Provider => {
                 m.cycle_provider(1);
-            }
-            KeyCode::Backspace => {
-                if let Some(input) = m.current_input_mut() {
-                    input.pop();
-                }
-            }
-            KeyCode::Char(c) => {
-                if let Some(input) = m.current_input_mut() {
-                    input.push(c);
-                }
             }
             KeyCode::Enter => {
                 let path = expand_tilde(m.path_input.trim());
@@ -4562,12 +4518,10 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         },
         ModalState::OpenMarkdown(m) => match key.code {
             KeyCode::Esc => consumed_modal = Some(()),
-            KeyCode::Backspace => {
-                m.path_input.pop();
+            KeyCode::Enter => open_md_input = Some(m.path_input.to_string()),
+            _ => {
+                m.path_input.handle_key(key);
             }
-            KeyCode::Char(c) => m.path_input.push(c),
-            KeyCode::Enter => open_md_input = Some(m.path_input.clone()),
-            _ => {}
         },
         ModalState::ConfirmDelete(m) => match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -4610,15 +4564,13 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             if m.name_focused {
                 match key.code {
                     KeyCode::Esc | KeyCode::Tab => m.name_focused = false,
-                    KeyCode::Backspace => {
-                        m.tab_name.pop();
-                    }
-                    KeyCode::Char(c) => m.tab_name.push(c),
                     KeyCode::Enter => {
                         m.confirmed = true;
                         consumed_modal = Some(());
                     }
-                    _ => {}
+                    _ => {
+                        m.tab_name.handle_key(key);
+                    }
                 }
             } else {
                 match key.code {
@@ -4656,15 +4608,11 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         ModalState::SendFiles(m) => match key.code {
             KeyCode::Esc => consumed_modal = Some(()),
             KeyCode::Enter => send_files = true,
-            KeyCode::Backspace => {
-                m.path_input.pop();
-                m.error = None;
+            _ => {
+                if m.path_input.handle_key(key) == ui::input::Edit::Changed {
+                    m.error = None;
+                }
             }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                m.path_input.push(c);
-                m.error = None;
-            }
-            _ => {}
         },
         ModalState::PluginForm(m) => match key.code {
             // Closing while a create runs leaves it running; its result still
@@ -4674,16 +4622,6 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             KeyCode::BackTab | KeyCode::Up => m.focus_step(-1),
             KeyCode::Left => m.cycle(-1),
             KeyCode::Right => m.cycle(1),
-            KeyCode::Backspace => {
-                if let Some(input) = m.input_mut() {
-                    input.pop();
-                }
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some(input) = m.input_mut() {
-                    input.push(c);
-                }
-            }
             KeyCode::Enter if !m.submitting && m.form.is_some() => match m.submission() {
                 Ok(values) => {
                     m.submitting = true;
@@ -4714,13 +4652,13 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 m.select_next();
             }
-            KeyCode::Backspace => m.pop_char(),
             KeyCode::Enter => {
                 m.confirm();
                 consumed_modal = Some(());
             }
-            KeyCode::Char(c) => m.push_char(c),
-            _ => {}
+            _ => {
+                m.edit(key);
+            }
         },
     }
     if consumed_modal.is_some() {
@@ -4877,7 +4815,12 @@ fn handle_mouse(app: &mut App, m: MouseEvent, area: Rect) {
         return;
     }
 
-    if app.modal.is_some() {
+    // A click on one of a dialog's text fields focuses it and puts the
+    // cursor under the pointer.
+    if let Some(modal) = app.modal.as_mut() {
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+            modal.click_field(m.column, m.row);
+        }
         return;
     }
 
@@ -4943,6 +4886,18 @@ fn handle_mouse(app: &mut App, m: MouseEvent, area: Rect) {
         && rect_contains(sidebar, pos_x, pos_y)
     {
         match m.kind {
+            // A click on the filter query edits it, the cursor under the
+            // pointer.
+            MouseEventKind::Down(MouseButton::Left)
+                if app
+                    .sidebar
+                    .filter
+                    .as_mut()
+                    .is_some_and(|q| q.click(pos_x, pos_y)) =>
+            {
+                app.focus = Focus::Projects;
+                app.sidebar.filter_parked = false;
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 handle_sidebar_click(app, sidebar, pos_y, body);
             }
@@ -6833,6 +6788,136 @@ mod tests {
         }
     }
 
+    fn modal_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+        handle_modal_key(app, KeyEvent::new(code, mods), Rect::new(0, 0, 80, 24)).unwrap();
+    }
+
+    #[test]
+    fn a_frontend_knows_when_a_text_field_has_the_keyboard() {
+        let mut app = empty_app();
+        app.focus = Focus::Claude;
+        assert!(!crate::frontend::text_field_focused(&app), "a pane");
+        projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(
+            crate::frontend::text_field_focused(&app),
+            "the sidebar filter"
+        );
+        app.sidebar.leave_filter();
+        app.sidebar.stop_filter();
+        assert!(
+            !crate::frontend::text_field_focused(&app),
+            "the sidebar list"
+        );
+
+        // A dialog: its text fields, not its provider row or a y/n prompt.
+        let mut add = ui::modal::AddProjectModal::new(vec!["boxes".into()]);
+        app.modal = Some(ModalState::Add(add.clone()));
+        assert!(crate::frontend::text_field_focused(&app));
+        add.focus = crate::AddField::Provider;
+        app.modal = Some(ModalState::Add(add));
+        assert!(!crate::frontend::text_field_focused(&app));
+        app.modal = Some(ModalState::ConfirmQuit(ui::modal::ConfirmQuitModal));
+        assert!(!crate::frontend::text_field_focused(&app));
+    }
+
+    #[test]
+    fn super_editing_keys_reach_a_dialog_field() {
+        // What the desktop window sends for ⌘←/⌘→/⌘⌫/⌘A on a Mac.
+        let mut app = empty_app();
+        app.modal = Some(ModalState::Add(ui::modal::AddProjectModal::default()));
+        let body = Rect::new(0, 0, 80, 24);
+        let key = |app: &mut App, code| {
+            crate::frontend::key(app, KeyEvent::new(code, KeyModifiers::SUPER), body).unwrap();
+        };
+        for c in "~/old/new".chars() {
+            crate::frontend::key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                body,
+            )
+            .unwrap();
+        }
+        let path = |app: &App| match &app.modal {
+            Some(ModalState::Add(m)) => (m.path_input.to_string(), m.path_input.cursor()),
+            _ => panic!("the dialog stays open"),
+        };
+        key(&mut app, KeyCode::Left);
+        assert_eq!(path(&app), ("~/old/new".into(), 0));
+        key(&mut app, KeyCode::Right);
+        for _ in 0..3 {
+            crate::frontend::key(
+                &mut app,
+                KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+                body,
+            )
+            .unwrap();
+        }
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(path(&app), ("new".into(), 0));
+        key(&mut app, KeyCode::Char('a'));
+        crate::frontend::key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            body,
+        )
+        .unwrap();
+        assert_eq!(path(&app), ("x".into(), 1));
+    }
+
+    #[test]
+    fn dialog_fields_edit_at_the_cursor_and_take_clicks() {
+        let mut app = empty_app();
+        app.modal = Some(ModalState::Add(ui::modal::AddProjectModal::default()));
+        for c in "~/prjects".chars() {
+            modal_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        for _ in 0..5 {
+            modal_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        }
+        modal_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        modal_key(&mut app, KeyCode::End, KeyModifiers::NONE);
+        modal_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        let Some(ModalState::Add(m)) = &app.modal else {
+            panic!("the dialog stays open");
+        };
+        assert_eq!(m.path_input, "~/projects/");
+        assert_eq!(m.focus, crate::AddField::Path);
+
+        // Drawn, a click on the name field focuses it; one on the path field
+        // puts the cursor under the pointer.
+        let area = Rect::new(0, 0, 80, 24);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+        let Some(ModalState::Add(m)) = app.modal.as_mut() else {
+            unreachable!()
+        };
+        let path = m.path_input.drawn_area().expect("drawn");
+        let name = m.name_input.drawn_area().expect("drawn");
+        let modal = app.modal.as_mut().unwrap();
+        assert!(modal.click_field(name.x + 3, name.y));
+        let Some(ModalState::Add(m)) = &app.modal else {
+            unreachable!()
+        };
+        assert_eq!(m.focus, crate::AddField::Name);
+        crate::handle_mouse(
+            &mut app,
+            crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: path.x + 2,
+                row: path.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+        modal_key(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+        let Some(ModalState::Add(m)) = &app.modal else {
+            unreachable!()
+        };
+        assert_eq!(m.focus, crate::AddField::Path);
+        assert_eq!(m.path_input, "~/rojects/");
+    }
+
     #[test]
     fn plus_in_the_local_group_opens_add_project() {
         let mut app = empty_app();
@@ -6875,10 +6960,10 @@ mod tests {
             projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
             type_filter(&mut app, "old");
             projects_key(&mut app, KeyCode::Char('a'), mods);
-            assert!(app.sidebar.filter_selected);
+            assert!(app.sidebar.filter.as_ref().unwrap().all_selected);
             type_filter(&mut app, "n");
             assert_eq!(app.sidebar.filter.as_deref(), Some("n"));
-            assert!(!app.sidebar.filter_selected);
+            assert!(!app.sidebar.filter.as_ref().unwrap().all_selected);
 
             // Backspace clears a selected query, a paste replaces it.
             projects_key(&mut app, KeyCode::Char('a'), mods);

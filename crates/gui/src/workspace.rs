@@ -549,6 +549,16 @@ impl Workspace {
             return;
         }
 
+        // A text field with the keyboard takes the Mac's ⌘ editing keys
+        // (⌘A, ⌘←/→, ⌘⌫); everywhere else ⌘ never reaches the core.
+        if self.key_options().mac
+            && wrk::frontend::text_field_focused(&self.app)
+            && let Some(e) = crate::keys::mac_text_edit_key(stroke)
+        {
+            self.send_key(e.code, e.modifiers, cx);
+            return;
+        }
+
         let Some(key_event) = crate::keys::to_key_event(stroke, self.key_options()) else {
             return;
         };
@@ -606,10 +616,10 @@ impl Workspace {
         // A sidebar filter query selected with Ctrl/Cmd+A.
         if self.app.focus == Focus::Projects
             && self.app.sidebar.filter_editing()
-            && self.app.sidebar.filter_selected
-            && let Some(q) = self.app.sidebar.filter.clone()
+            && let Some(q) = self.app.sidebar.filter.as_ref()
+            && q.all_selected
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(q));
+            cx.write_to_clipboard(ClipboardItem::new_string(q.to_string()));
             return;
         }
         let target = self.focused_pane_target();

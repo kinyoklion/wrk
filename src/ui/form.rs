@@ -28,6 +28,7 @@ use wrk_plugin::proto::{FieldKind, FormField, FormResponse};
 
 pub use crate::plugin::FormFor;
 
+use super::input::{Edit, TextInput};
 use super::modal::{centered_rect, field_style};
 use super::{bordered, cell_width, truncate_to_width};
 use crate::settings::Theme;
@@ -52,7 +53,7 @@ pub struct PluginFormModal {
     pub form: Option<FormResponse>,
     /// One value per field of `form`, by index: a text field's text, or the
     /// chosen option's `value`.
-    pub values: Vec<String>,
+    pub values: Vec<TextInput>,
     /// Index into the fields of the focused one (always a visible one).
     pub focus: usize,
     pub error: Option<String>,
@@ -92,6 +93,7 @@ impl PluginFormModal {
                     .unwrap_or_default(),
                 FieldKind::Text => f.default.clone().unwrap_or_default(),
             })
+            .map(TextInput::new)
             .collect();
         self.form = Some(form);
         self.focus = 0;
@@ -107,7 +109,7 @@ impl PluginFormModal {
         self.fields()
             .iter()
             .zip(&self.values)
-            .map(|(f, v)| (f.id.clone(), v.clone()))
+            .map(|(f, v)| (f.id.clone(), v.to_string()))
             .collect()
     }
 
@@ -161,28 +163,76 @@ impl PluginFormModal {
         if field.options.is_empty() {
             return;
         }
-        let current = &self.values[self.focus];
+        let current = self.values[self.focus].as_str();
         let at = field
             .options
             .iter()
-            .position(|o| &o.value == current)
+            .position(|o| o.value == current)
             .unwrap_or(0) as isize;
         let n = field.options.len() as isize;
         let next = field.options[(at + delta).rem_euclid(n) as usize]
             .value
             .clone();
-        self.values[self.focus] = next;
+        self.values[self.focus].set(next);
         self.error = None;
         self.settle_focus();
     }
 
+    /// Whether a text field has the keyboard (not a select, and no submit
+    /// in flight).
+    pub fn text_focused(&self) -> bool {
+        !self.submitting
+            && self
+                .focused_field()
+                .is_some_and(|f| f.kind == FieldKind::Text)
+    }
+
     /// The focused text field's value, for typing into.
-    pub fn input_mut(&mut self) -> Option<&mut String> {
+    pub fn input_mut(&mut self) -> Option<&mut TextInput> {
         if self.submitting || self.focused_field()?.kind != FieldKind::Text {
             return None;
         }
         self.error = None;
         self.values.get_mut(self.focus)
+    }
+
+    /// A line-editing key for the focused text field; false when no text
+    /// field is focused or it isn't one, for the form's own keys.
+    pub fn edit(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        if self.submitting
+            || self
+                .focused_field()
+                .is_none_or(|f| f.kind != FieldKind::Text)
+        {
+            return false;
+        }
+        let Some(input) = self.values.get_mut(self.focus) else {
+            return false;
+        };
+        match input.handle_key(key) {
+            Edit::Ignored => false,
+            Edit::Moved => true,
+            Edit::Changed => {
+                self.error = None;
+                true
+            }
+        }
+    }
+
+    /// A click at (`col`, `row`): when it's on a text field (as last drawn),
+    /// focus it and put its cursor under the pointer.
+    pub fn click_field(&mut self, col: u16, row: u16) -> bool {
+        if self.submitting {
+            return false;
+        }
+        let fields = self.form.as_ref().map_or(&[][..], |f| f.fields.as_slice());
+        for (i, (field, value)) in fields.iter().zip(self.values.iter_mut()).enumerate() {
+            if field.kind == FieldKind::Text && value.click(col, row) {
+                self.focus = i;
+                return true;
+            }
+        }
+        false
     }
 
     /// The visible fields' values for `create`, or why the form can't be sent.
@@ -329,6 +379,10 @@ impl PluginFormModal {
             return cursor;
         }
 
+        // Fields hidden now, or cut off, aren't where they were.
+        for value in &self.values {
+            value.forget_drawn();
+        }
         let mut y = 0u16;
         // Rows kept below it: the spacer and footer, and the help with fields.
         let below = if visible.is_empty() { 2 } else { 3 };
@@ -380,24 +434,18 @@ impl PluginFormModal {
                     }
                 }
                 FieldKind::Text => {
-                    let line = if value.is_empty() {
-                        Line::from(Span::styled(
+                    let at = value.render(input, buf, field_style(focused, theme));
+                    if value.is_empty() {
+                        let placeholder = Line::from(Span::styled(
                             truncate_to_width(field.placeholder.as_deref().unwrap_or(""), width),
                             Style::default().fg(theme.hint),
-                        ))
-                    } else {
-                        Line::from(truncate_to_width(value, width))
-                    };
-                    let style = if focused {
-                        field_style(true, theme)
-                    } else {
-                        field_style(false, theme)
-                    };
-                    // Pad so the focused field's background spans the row.
-                    Paragraph::new(line).style(style).render(input, buf);
+                        ));
+                        Paragraph::new(placeholder)
+                            .style(field_style(focused, theme))
+                            .render(input, buf);
+                    }
                     if focused {
-                        let x = cell_width(value).min(width.saturating_sub(1)) as u16;
-                        cursor = Position::new(input.x + x, input.y);
+                        cursor = at;
                     }
                 }
             }
@@ -523,7 +571,7 @@ mod tests {
         assert_eq!(m.visible(), [0, 1, 2]);
         m.focus_step(1);
         assert_eq!(m.focus, 1);
-        m.input_mut().unwrap().push_str("scratch");
+        m.input_mut().unwrap().insert_str("scratch");
         m.focus_step(-1);
         m.cycle(1); // back to dev-box: box name hides again
         assert_eq!(m.visible(), [0, 2]);
@@ -534,7 +582,7 @@ mod tests {
         let mut m = modal();
         assert_eq!(m.submission().unwrap_err(), "Name is required");
         m.focus_step(1);
-        m.input_mut().unwrap().push_str("  web ");
+        m.input_mut().unwrap().insert_str("  web ");
         let values = m.submission().unwrap();
         assert_eq!(
             values,

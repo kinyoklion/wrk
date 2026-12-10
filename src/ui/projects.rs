@@ -34,6 +34,7 @@ use ratatui::widgets::{
     Block, Borders, List, ListItem, ListState, Paragraph, StatefulWidget, Widget,
 };
 
+use super::input::TextInput;
 use super::{bordered, cell_width, truncate_to_width};
 use crate::store::Project;
 
@@ -154,14 +155,11 @@ const INDENT: &str = "  ";
 pub struct ProjectSidebar {
     pub state: ListState,
     /// The filter query while filtering (`/`); `None` otherwise.
-    pub filter: Option<String>,
+    pub filter: Option<TextInput>,
     /// The filter query stays applied but no longer takes keys (the GUI parks
     /// it when you click off the field); `/` resumes editing it. The TUI never
     /// parks it.
     pub filter_parked: bool,
-    /// The whole query is selected (Ctrl/Cmd+A): the next character or paste
-    /// replaces it and Backspace clears it.
-    pub filter_selected: bool,
     pub focused: bool,
     /// The rows as last built, in display order.
     pub rows: Vec<SidebarRow>,
@@ -183,7 +181,6 @@ impl Default for ProjectSidebar {
             state: ListState::default(),
             filter: None,
             filter_parked: false,
-            filter_selected: false,
             focused: true,
             rows: Vec::new(),
             active: None,
@@ -201,16 +198,15 @@ impl ProjectSidebar {
 
     /// Start editing the filter, or resume editing a parked query.
     pub fn start_filter(&mut self) {
-        self.filter.get_or_insert_with(String::new);
+        let filter = self.filter.get_or_insert_with(TextInput::default);
+        filter.all_selected = false;
         self.filter_parked = false;
-        self.filter_selected = false;
     }
 
     /// Stop filtering: the query goes and every row shows again.
     pub fn stop_filter(&mut self) {
         self.filter = None;
         self.filter_parked = false;
-        self.filter_selected = false;
     }
 
     /// Stop typing into the filter: a query stays applied (parked) and an
@@ -220,7 +216,9 @@ impl ProjectSidebar {
             Some("") => self.stop_filter(),
             Some(_) => {
                 self.filter_parked = true;
-                self.filter_selected = false;
+                if let Some(q) = self.filter.as_mut() {
+                    q.all_selected = false;
+                }
             }
             None => {}
         }
@@ -230,11 +228,7 @@ impl ProjectSidebar {
     /// all selected.
     pub fn filter_insert(&mut self, text: &str) {
         if let Some(q) = self.filter.as_mut() {
-            if self.filter_selected {
-                q.clear();
-                self.filter_selected = false;
-            }
-            q.push_str(text);
+            q.insert_str(text);
         }
     }
 
@@ -249,7 +243,7 @@ impl ProjectSidebar {
     {
         let old_key = self.selected_row().map(SidebarRow::key);
         let old_idx = self.state.selected();
-        let query = self.filter.clone().unwrap_or_default();
+        let query = self.filter.as_deref().unwrap_or_default().to_string();
         let query_changed = query != self.built_query;
         self.rows = build_rows(groups, &view_for, &query);
         self.built_query = query;
@@ -398,16 +392,15 @@ impl ProjectSidebar {
         {
             let line = Rect { height: 1, ..inner };
             const PROMPT: &str = "/ ";
-            // Keep the end of a long query in view, leaving a cell for the cursor.
-            let room = (line.width as usize).saturating_sub(cell_width(PROMPT) + 1);
-            let shown = tail_to_width(query, room);
-            let x = line.x + (cell_width(PROMPT) + cell_width(&shown)) as u16;
-            Paragraph::new(Line::from(vec![
-                Span::styled(PROMPT, Style::default().fg(theme.accent)),
-                Span::raw(shown),
-            ]))
-            .render(line, buf);
-            cursor = Some(Position::new(x.min(line.right().saturating_sub(1)), line.y));
+            Paragraph::new(Span::styled(PROMPT, Style::default().fg(theme.accent)))
+                .render(line, buf);
+            let prompt = (cell_width(PROMPT) as u16).min(line.width);
+            let field = Rect {
+                x: line.x + prompt,
+                width: line.width - prompt,
+                ..line
+            };
+            cursor = Some(query.render(field, buf, Style::default()));
         }
 
         let list_area = self.list_area(area);
@@ -662,28 +655,6 @@ where
     groups.into_iter().flat_map(|(_, rows)| rows).collect()
 }
 
-/// The end of `s` that fits in `max` cells, led by `…` when cut.
-fn tail_to_width(s: &str, max: usize) -> String {
-    if cell_width(s) <= max {
-        return s.to_string();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for ch in s.chars().rev() {
-        let mut tmp = [0u8; 4];
-        let w = cell_width(ch.encode_utf8(&mut tmp));
-        if used + w > max - 1 {
-            break;
-        }
-        kept.push(ch);
-        used += w;
-    }
-    std::iter::once('…').chain(kept.into_iter().rev()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,7 +732,7 @@ mod tests {
 
     fn filtered(query: &str) -> ProjectSidebar {
         ProjectSidebar {
-            filter: Some(query.to_string()),
+            filter: Some(query.into()),
             ..Default::default()
         }
     }
@@ -895,7 +866,7 @@ mod tests {
         assert_eq!(sb.row_at(area, 1), Some(0));
         assert_eq!(sb.row_at(area, 3), Some(2));
         assert_eq!(sb.row_at(area, 7), None, "past the last row");
-        sb.filter = Some(String::new());
+        sb.filter = Some(TextInput::default());
         sb.rebuild(&local(&store(&["wrk", "notes"])), view);
         assert_eq!(sb.row_at(area, 1), None, "filter input line");
         assert_eq!(sb.row_at(area, 2), Some(0));
@@ -1158,7 +1129,15 @@ mod tests {
         let mut buf = Buffer::empty(area);
         let cursor = sb.render(area, &mut buf, &crate::settings::Theme::default());
         assert_eq!(cursor, Some(Position::new(9, 1)));
-        assert_eq!(tail_to_width("abcdef", 4), "…def");
-        assert_eq!(tail_to_width("abc", 4), "abc");
+        // A long query scrolls to keep the cursor in view.
+        let mut sb = filtered("a long query that overflows");
+        sb.rebuild(&local(&store(&["wrk"])), view);
+        let cursor = sb.render(area, &mut buf, &crate::settings::Theme::default());
+        assert_eq!(cursor, Some(Position::new(22, 1)));
+        assert_eq!(buf[(21, 1)].symbol(), "s");
+        // Clicking the query moves its cursor.
+        let q = sb.filter.as_mut().unwrap();
+        assert!(q.click(3, 1));
+        assert!(q.cursor_chars() > 0 && q.cursor_chars() < q.chars().count());
     }
 }

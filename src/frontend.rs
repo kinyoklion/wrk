@@ -171,6 +171,20 @@ pub fn key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     crate::handle_key(app, key, body)
 }
 
+/// Whether a one-line text field (`ui::input::TextInput`) has the keyboard:
+/// the focused field of an open dialog, or the sidebar filter while it is
+/// being edited. Mirrors `handle_key`'s routing, so a key the frontend sends
+/// while this holds reaches that field.
+pub fn text_field_focused(app: &App) -> bool {
+    if app.image_viewer.is_some() || app.review.is_some() {
+        return false;
+    }
+    if let Some(modal) = &app.modal {
+        return modal.text_field_focused();
+    }
+    app.widgets.shown.is_none() && app.focus == Focus::Projects && app.sidebar.filter_editing()
+}
+
 /// A paste, exactly as the TUI handles a bracketed paste: into a modal's
 /// input, the sidebar filter, a widget, or the focused pane (offering to send
 /// dropped files to a plugin's session).
