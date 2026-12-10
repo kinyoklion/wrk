@@ -642,8 +642,6 @@ pub(crate) mod tests {
     use crate::settings::{HarnessKind, Settings};
     use crate::store::{Project, ProjectStore};
     use crate::{ClaudeTab, MarkdownTab, PluginAttach, ProjectSession};
-    use ratatui::buffer::Buffer;
-    use ratatui::widgets::Widget;
     use std::path::{Path, PathBuf};
 
     pub const BODY: Rect = Rect::new(0, 0, 120, 40);
@@ -654,21 +652,10 @@ pub(crate) mod tests {
         PtyPane::spawn(&cmd, dir, 24, 80, &[]).unwrap()
     }
 
-    /// What `pane` shows, row by row.
+    /// What `pane` shows, row by row, with soft-wrapped rows rejoined, so a
+    /// long line (a macOS tempdir path) reads whole whatever the pane width.
     pub fn screen(pane: &PtyPane) -> String {
-        let area = Rect::new(0, 0, 80, 24);
-        let mut buf = Buffer::empty(area);
-        crate::pane::terminal::PtyPaneWidget(pane).render(area, &mut buf);
-        (0..area.height)
-            .map(|y| {
-                (0..area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        pane.screen_text()
     }
 
     /// Wait (up to a few seconds) for `cond` on `pane`'s screen.
