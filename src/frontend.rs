@@ -238,6 +238,14 @@ pub fn close_active_tab(app: &mut App) {
     app.close_active_tab();
 }
 
+/// Close the tab `target` names (a [`MenuTarget::Session`]), showing it
+/// first, as its context menu's "Close tab" does.
+///
+/// [`MenuTarget::Session`]: crate::menu::MenuTarget::Session
+pub fn close_tab(app: &mut App, target: &crate::menu::MenuTarget, body: Rect) {
+    app.run_menu_command(target, crate::menu::MenuCommand::CloseTab, body);
+}
+
 /// Ask to quit (a confirmation dialog unless `confirm_quit = false`).
 /// Run a global action as its shortcut would (a menu item, a frontend's own
 /// key). Returns `false` when it didn't apply here, as the key handler would

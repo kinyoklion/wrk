@@ -209,9 +209,11 @@ on smoke.
   Ctrl/Cmd+A, copy and paste; clicking off it parks the query (still applied,
   keys back to the list) and × clears it. The `+` beside it, and the one on the
   `local` heading, add a project; a plugin heading's `+` opens its create form.
-  The right edge drags to resize, and `Alt+b` hides the sidebar.
+  A session row of an open project shows × while hovered, which closes that
+  tab. The right edge drags to resize, and `Alt+b` hides the sidebar.
 * **Tab chips.** The shown project's tabs with their status dots. Click a chip
-  to switch, middle-click to close, or click `+` for a new tab (the TUI's
+  to switch, click its × (always on the shown chip, on hover for the rest) or
+  middle-click to close, or click `+` for a new tab (the TUI's
   picker). The chips are always visible in the GUI, since there is room.
 * **Panes.** In Split, the agent and shell sit side by side with a draggable
   divider. In Tabs, one pane fills the area and `Alt+Tab` / the segmented

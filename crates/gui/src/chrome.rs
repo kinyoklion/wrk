@@ -605,6 +605,38 @@ pub fn window_button(id: &'static str, icon: &'static str, theme: &Theme) -> Sta
         .child(svg().path(icon).size(px(16.0)).text_color(theme.text_muted))
 }
 
+/// A tab's small close button (on a tab chip or a sidebar session row).
+/// Unless `always`, it shows only while the pointer is over the element
+/// marked `.group(group)` (the chip or row it closes).
+pub fn close_tab_button(
+    id: impl Into<ElementId>,
+    group: &'static str,
+    always: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(16.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .when(!always, |b| {
+            b.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
+        })
+        .hover(|s| s.bg(theme.hover))
+        .tooltip(tooltip("Close tab", theme))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            svg()
+                .path("icons/close.svg")
+                .size(px(10.0))
+                .text_color(theme.text_muted),
+        )
+}
+
 pub fn text_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

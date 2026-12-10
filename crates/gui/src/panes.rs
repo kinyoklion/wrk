@@ -14,7 +14,7 @@ use wrk::pane::terminal::SelectBy;
 use wrk::store::LayoutMode;
 use wrk::{ClaudeTab, Tab};
 
-use crate::chrome::{bounds_probe, status_dot};
+use crate::chrome::{bounds_probe, close_tab_button, status_dot};
 use crate::platform::{is_context_click, link_modifier};
 use crate::terminal::{TermColors, TermPaint, terminal_element};
 use crate::theme::{Panel, Theme};
@@ -154,12 +154,14 @@ impl Workspace {
                         };
                         div()
                             .id(("tab", i))
+                            .group("tab-chip")
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(px(7.0))
                             .h(px(26.0))
-                            .px(px(10.0))
+                            .pl(px(10.0))
+                            .pr(px(5.0))
                             .rounded(px(7.0))
                             .max_w(px(220.0))
                             .text_size(px(13.0))
@@ -175,10 +177,20 @@ impl Workspace {
                             .child(icon)
                             .child(
                                 div()
+                                    .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(tab.name().to_string()),
+                            )
+                            .child(
+                                close_tab_button(("tab-close", i), "tab-chip", shown, theme)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        wrk::frontend::show_tab(&mut this.app, i);
+                                        wrk::frontend::close_active_tab(&mut this.app);
+                                        cx.notify();
+                                    })),
                             )
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
