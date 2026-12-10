@@ -12,7 +12,7 @@ use gpui::{
 use wrk::pane::Focus;
 use wrk::ui::projects::{ProjectStatus, SessionKind, SidebarGroup, SidebarRow};
 
-use crate::chrome::{icon_button, status_dot, tooltip, urgency_ink};
+use crate::chrome::{close_tab_button, icon_button, status_dot, tooltip, urgency_ink};
 use crate::menu::row_target;
 use crate::theme::{Panel, Theme};
 use crate::workspace::{Drag, SIDEBAR_COLUMN, Workspace};
@@ -193,6 +193,7 @@ impl Workspace {
         let dimmed = !row.matched;
         let base = div()
             .id(("sidebar-row", index))
+            .group("sidebar-row")
             .flex()
             .flex_row()
             .items_center()
@@ -336,7 +337,7 @@ impl Workspace {
                     })
                     .into_any_element()
             }
-            Some((_, info)) => {
+            Some((tab, info)) => {
                 let icon = match info.kind {
                     SessionKind::Markdown => svg()
                         .path("icons/doc.svg")
@@ -403,6 +404,20 @@ impl Workspace {
                                 } else {
                                     "⇡".to_string()
                                 }),
+                        )
+                    })
+                    // A loaded project's tab closes from its row; a persisted
+                    // session of an unopened project has no tab to close.
+                    .when(row.loaded, |r| {
+                        let target = wrk::menu::MenuTarget::Session(row.project_name.clone(), *tab);
+                        r.child(
+                            close_tab_button(("row-close", index), "sidebar-row", false, theme)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    wrk::frontend::close_tab(&mut this.app, &target, this.body);
+                                    this.app.refresh_sidebar();
+                                    cx.notify();
+                                })),
                         )
                     })
                     .into_any_element()
