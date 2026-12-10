@@ -23,6 +23,7 @@ mod shell_env;
 mod shortcuts;
 mod sidebar;
 mod terminal;
+mod text_field;
 mod theme;
 mod workspace;
 

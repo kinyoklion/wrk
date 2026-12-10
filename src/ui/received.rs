@@ -57,7 +57,7 @@ pub struct ReceivedListModal {
     pub rows: Vec<ReceivedRow>,
     /// Unix seconds the rows were built at (for "5m ago").
     pub now: u64,
-    pub query: String,
+    pub query: crate::ui::input::TextInput,
     /// The `/` filter line is taking keys.
     pub filtering: bool,
     /// Index into [`visible`](Self::visible).
@@ -134,15 +134,18 @@ impl ReceivedListModal {
         };
 
         let mut cursor = None;
+        self.query.forget_drawn();
         if self.filtering || !self.query.is_empty() {
-            let shown = truncate_to_width(&self.query, width.saturating_sub(3));
-            Paragraph::new(Line::from(vec![
-                Span::styled("/ ", Style::default().fg(theme.accent)),
-                Span::raw(shown.clone()),
-            ]))
-            .render(line_at(y), buf);
+            let line = line_at(y);
+            Paragraph::new(Span::styled("/ ", Style::default().fg(theme.accent))).render(line, buf);
+            let field = Rect {
+                x: line.x + 2,
+                width: line.width.saturating_sub(2),
+                ..line
+            };
+            let at = self.query.render(field, buf, Style::default());
             if self.filtering {
-                cursor = Some(Position::new(inner.x + 2 + cell_width(&shown) as u16, y));
+                cursor = Some(at);
             }
             y += 1;
         }

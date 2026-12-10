@@ -11,12 +11,13 @@ use anyhow::Context as _;
 use crate::session::DiscoveredSession;
 use crate::settings::{HarnessKind, Theme};
 use crate::ui::bordered;
+use crate::ui::input::TextInput;
 
 /// Single-field modal for opening a markdown file as a tab in the active
 /// project's primary pane.
 #[derive(Debug, Clone, Default)]
 pub struct OpenMarkdownModal {
-    pub path_input: String,
+    pub path_input: TextInput,
     pub error: Option<String>,
 }
 
@@ -41,10 +42,9 @@ impl OpenMarkdownModal {
             .split(inner);
 
         Paragraph::new("file (relative to project dir, or absolute):").render(layout[0], buf);
-        let input_row = layout[1];
-        Paragraph::new(self.path_input.as_str())
-            .style(field_style(true, theme))
-            .render(input_row, buf);
+        let cursor = self
+            .path_input
+            .render(layout[1], buf, field_style(true, theme));
 
         let footer = if let Some(err) = &self.error {
             Line::from(vec![Span::styled(
@@ -57,12 +57,7 @@ impl OpenMarkdownModal {
         Paragraph::new(footer)
             .style(Style::default().fg(theme.hint))
             .render(layout[3], buf);
-
-        let len = self.path_input.chars().count() as u16;
-        Position {
-            x: input_row.x + len.min(input_row.width.saturating_sub(1)),
-            y: input_row.y,
-        }
+        cursor
     }
 }
 
@@ -70,7 +65,7 @@ impl OpenMarkdownModal {
 /// focused plugin pane (the send-files key).
 #[derive(Debug)]
 pub struct SendFilesModal {
-    pub path_input: String,
+    pub path_input: TextInput,
     pub error: Option<String>,
     /// Where they go (its `files` are filled in on submit).
     pub send: crate::transfer::Outgoing,
@@ -79,7 +74,7 @@ pub struct SendFilesModal {
 impl SendFilesModal {
     pub fn new(send: crate::transfer::Outgoing) -> Self {
         Self {
-            path_input: String::new(),
+            path_input: TextInput::default(),
             error: None,
             send,
         }
@@ -105,18 +100,9 @@ impl SendFilesModal {
             .split(inner);
 
         Paragraph::new("files (space-separated; quote paths with spaces):").render(layout[0], buf);
-        let input_row = layout[1];
-        // Keep the end of a long input, where the cursor is, in view.
-        let width = input_row.width.saturating_sub(1) as usize;
-        let len = self.path_input.chars().count();
-        let shown: String = self
+        let cursor = self
             .path_input
-            .chars()
-            .skip(len.saturating_sub(width))
-            .collect();
-        Paragraph::new(shown.as_str())
-            .style(field_style(true, theme))
-            .render(input_row, buf);
+            .render(layout[1], buf, field_style(true, theme));
 
         let footer = if let Some(err) = &self.error {
             Line::from(vec![Span::styled(
@@ -129,11 +115,7 @@ impl SendFilesModal {
         Paragraph::new(footer)
             .style(Style::default().fg(theme.hint))
             .render(layout[3], buf);
-
-        Position {
-            x: input_row.x + (shown.chars().count() as u16).min(input_row.width.saturating_sub(1)),
-            y: input_row.y,
-        }
+        cursor
     }
 }
 
@@ -148,8 +130,8 @@ pub enum AddField {
 
 #[derive(Debug, Clone)]
 pub struct AddProjectModal {
-    pub path_input: String,
-    pub name_input: String,
+    pub path_input: TextInput,
+    pub name_input: TextInput,
     pub focus: AddField,
     pub error: Option<String>,
     /// Selectable providers: `"internal"` first, then each configured plugin
@@ -165,8 +147,8 @@ pub struct AddProjectModal {
 impl Default for AddProjectModal {
     fn default() -> Self {
         Self {
-            path_input: String::new(),
-            name_input: String::new(),
+            path_input: TextInput::default(),
+            name_input: TextInput::default(),
             focus: AddField::Path,
             error: None,
             providers: vec!["internal".to_string()],
@@ -225,12 +207,32 @@ impl AddProjectModal {
     /// The text field under focus, or `None` when the non-text provider row is
     /// focused (so key/paste handlers skip it). Editing withdraws a pending
     /// create confirmation, so Enter asks again for whatever the path becomes.
-    pub fn current_input_mut(&mut self) -> Option<&mut String> {
+    pub fn current_input_mut(&mut self) -> Option<&mut TextInput> {
         self.create_dir = None;
         match self.focus {
             AddField::Path => Some(&mut self.path_input),
             AddField::Name => Some(&mut self.name_input),
             AddField::Provider => None,
+        }
+    }
+
+    /// A line-editing key for the focused text field; false when the
+    /// provider row is focused or it isn't one, for the dialog's own keys.
+    /// Only a change to the text withdraws a pending create confirmation.
+    pub fn edit(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        let input = match self.focus {
+            AddField::Path => &mut self.path_input,
+            AddField::Name => &mut self.name_input,
+            AddField::Provider => return false,
+        };
+        match input.handle_key(key) {
+            crate::ui::input::Edit::Ignored => false,
+            crate::ui::input::Edit::Moved => true,
+            crate::ui::input::Edit::Changed => {
+                self.create_dir = None;
+                self.error = None;
+                true
+            }
         }
     }
 
@@ -298,14 +300,18 @@ impl AddProjectModal {
 
         let (path_row, name_row) = (layout[1], layout[3]);
         Paragraph::new("path:").render(layout[0], buf);
-        Paragraph::new(self.path_input.as_str())
-            .style(field_style(self.focus == AddField::Path, theme))
-            .render(path_row, buf);
+        let path_cursor = self.path_input.render(
+            path_row,
+            buf,
+            field_style(self.focus == AddField::Path, theme),
+        );
 
         Paragraph::new("name (optional, defaults to dir basename):").render(layout[2], buf);
-        Paragraph::new(self.name_input.as_str())
-            .style(field_style(self.focus == AddField::Name, theme))
-            .render(name_row, buf);
+        let name_cursor = self.name_input.render(
+            name_row,
+            buf,
+            field_style(self.focus == AddField::Name, theme),
+        );
 
         // Provider selector (only when a plugin is configured).
         let provider_row = self.show_provider().then(|| layout[4]);
@@ -359,15 +365,14 @@ impl AddProjectModal {
             .style(Style::default().fg(theme.hint))
             .render(layout[footer_idx], buf);
 
-        let (cursor_row, len) = match self.focus {
-            AddField::Path => (path_row, self.path_input.chars().count() as u16),
-            AddField::Name => (name_row, self.name_input.chars().count() as u16),
+        match self.focus {
+            AddField::Path => path_cursor,
+            AddField::Name => name_cursor,
             // Non-text field: park the cursor at the start of the provider row.
-            AddField::Provider => (provider_row.unwrap_or(name_row), 0),
-        };
-        Position {
-            x: cursor_row.x + len.min(cursor_row.width.saturating_sub(1)),
-            y: cursor_row.y,
+            AddField::Provider => {
+                let row = provider_row.unwrap_or(name_row);
+                Position::new(row.x, row.y)
+            }
         }
     }
 }
@@ -482,7 +487,7 @@ pub struct ClaudeTabPickerModal {
     /// None = "New session"; Some = a discovered session.
     pub sessions: Vec<Option<DiscoveredSession>>,
     pub selected_idx: usize,
-    pub tab_name: String,
+    pub tab_name: TextInput,
     pub name_focused: bool,
     pub confirmed: bool,
     /// The harness the new tab will run.
@@ -521,7 +526,7 @@ impl ClaudeTabPickerModal {
         let mut m = Self {
             sessions: Vec::new(),
             selected_idx: 0,
-            tab_name: String::new(),
+            tab_name: TextInput::default(),
             name_focused: false,
             confirmed: false,
             harness,
@@ -703,27 +708,16 @@ impl ClaudeTabPickerModal {
             "tab name (Tab to edit):"
         };
         Paragraph::new(name_hint).render(layout[0], buf);
-        let display_name = if self.name_focused || !self.tab_name.is_empty() {
-            self.tab_name.as_str()
-        } else {
-            // show suggested name greyed out when field is empty and unfocused
-            ""
-        };
-        let name_style = if self.name_focused {
-            field_style(true, theme)
-        } else if self.tab_name.is_empty() {
-            Style::default().fg(theme.hint)
-        } else {
-            field_style(false, theme)
-        };
-        let name_display = if !self.name_focused && self.tab_name.is_empty() {
-            self.suggested_name()
-        } else {
-            display_name.to_string()
-        };
-        Paragraph::new(name_display)
-            .style(name_style)
-            .render(layout[1], buf);
+        let name_cursor =
+            self.tab_name
+                .render(layout[1], buf, field_style(self.name_focused, theme));
+        if !self.name_focused && self.tab_name.is_empty() {
+            // Show the suggested name greyed out while the field is empty and
+            // unfocused.
+            Paragraph::new(self.suggested_name())
+                .style(Style::default().fg(theme.hint))
+                .render(layout[1], buf);
+        }
 
         // Session list
         let list_area = layout[3];
@@ -785,11 +779,7 @@ impl ClaudeTabPickerModal {
             .render(layout[5], buf);
 
         if self.name_focused {
-            let len = self.tab_name.chars().count() as u16;
-            Position {
-                x: layout[1].x + len.min(layout[1].width.saturating_sub(1)),
-                y: layout[1].y,
-            }
+            name_cursor
         } else {
             Position {
                 x: list_area.x,
@@ -807,7 +797,7 @@ pub struct UrlPickerModal {
     /// Shown on the border (the same filtered list also picks widgets).
     pub title: &'static str,
     pub all: Vec<String>,
-    pub query: String,
+    pub query: TextInput,
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub confirmed_url: Option<String>,
@@ -824,7 +814,7 @@ impl UrlPickerModal {
         Self {
             title,
             all: items,
-            query: String::new(),
+            query: TextInput::default(),
             filtered,
             selected: 0,
             confirmed_url: None,
@@ -841,15 +831,19 @@ impl UrlPickerModal {
         self.selected = self.selected.saturating_sub(1);
     }
 
-    pub fn push_char(&mut self, c: char) {
-        self.query.push(c);
-        self.refilter();
-    }
-
-    pub fn pop_char(&mut self) {
-        if self.query.pop().is_some() {
+    /// A line-editing key in the query; false when it isn't one.
+    pub fn edit(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        let edit = self.query.handle_key(key);
+        if edit == crate::ui::input::Edit::Changed {
             self.refilter();
         }
+        edit.handled()
+    }
+
+    /// Paste into the query at the cursor.
+    pub fn paste(&mut self, text: &str) {
+        self.query.insert_str(text);
+        self.refilter();
     }
 
     /// Case-insensitive substring match. Keeps the newest-first ordering.
@@ -896,9 +890,7 @@ impl UrlPickerModal {
             .split(inner);
 
         Paragraph::new("filter:").render(layout[0], buf);
-        Paragraph::new(self.query.as_str())
-            .style(field_style(true, theme))
-            .render(layout[1], buf);
+        let cursor = self.query.render(layout[1], buf, field_style(true, theme));
 
         let list_area = layout[3];
         let visible = list_area.height as usize;
@@ -942,12 +934,7 @@ impl UrlPickerModal {
         Paragraph::new("type to filter   ↑/↓: select   Enter: open   Esc: cancel")
             .style(Style::default().fg(theme.hint))
             .render(layout[5], buf);
-
-        let len = self.query.chars().count() as u16;
-        Position {
-            x: layout[1].x + len.min(layout[1].width.saturating_sub(1)),
-            y: layout[1].y,
-        }
+        cursor
     }
 }
 
@@ -1022,7 +1009,17 @@ mod tests {
         let missing = tmp.path().join("missing");
         let mut m = AddProjectModal::default();
         assert_eq!(m.resolve_dir(&missing, tmp.path()).unwrap(), None);
-        m.current_input_mut().unwrap().push('x');
+        m.current_input_mut().unwrap().insert('x');
+        assert_eq!(m.create_dir, None);
+        // Moving the cursor doesn't; typing does.
+        assert_eq!(m.resolve_dir(&missing, tmp.path()).unwrap(), None);
+        let key =
+            |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        assert!(m.edit(key(crossterm::event::KeyCode::Left)));
+        assert!(m.create_dir.is_some());
+        assert!(!m.edit(key(crossterm::event::KeyCode::Enter)));
+        assert!(m.create_dir.is_some());
+        assert!(m.edit(key(crossterm::event::KeyCode::Char('y'))));
         assert_eq!(m.create_dir, None);
         // So the next Enter asks again rather than creating.
         assert_eq!(m.resolve_dir(&missing, tmp.path()).unwrap(), None);

@@ -18,6 +18,7 @@ use gpui::{
 };
 use wrk::prs::PrUrgency;
 use wrk::ui::ModalState;
+use wrk::ui::input::TextInput;
 use wrk::ui::modal::AddField;
 use wrk_plugin::proto::{FieldKind, PrState};
 
@@ -26,7 +27,7 @@ use crate::chrome::{
 };
 use crate::config::{OptionAsAlt, Shortcuts};
 use crate::scroll::Source;
-use crate::sidebar::caret;
+use crate::text_field::{cursor_at, text_row};
 use crate::theme::{Appearance, Glass, Panel, Preset, Theme};
 use crate::workspace::{HEADER_HEIGHT, Workspace};
 
@@ -156,12 +157,11 @@ fn key_buttons(
         .into_any_element()
 }
 
-/// A labelled text field showing `value`, with a caret when focused.
-fn field(
+/// A labelled field box around `content`.
+fn field_box(
     id: impl Into<gpui::ElementId>,
     label: &str,
-    value: &str,
-    placeholder: Option<&str>,
+    content: AnyElement,
     focused: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
@@ -193,15 +193,104 @@ fn field(
                     theme.edge
                 })
                 .overflow_hidden()
-                .child(if value.is_empty() {
-                    div()
-                        .text_color(theme.text_faint)
-                        .child(placeholder.unwrap_or_default().to_string())
-                } else {
-                    div().whitespace_nowrap().child(value.to_string())
-                })
-                .when(focused, |d| d.child(caret(theme))),
+                .text_size(px(FIELD_TEXT))
+                .child(content),
         )
+}
+
+/// A labelled field showing a plain `value` (a selector's choice).
+fn value_field(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    value: &str,
+    focused: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    field_box(
+        id,
+        label,
+        div()
+            .whitespace_nowrap()
+            .child(value.to_string())
+            .into_any_element(),
+        focused,
+        theme,
+    )
+}
+
+/// The text size of a dialog's field.
+const FIELD_TEXT: f32 = 14.0;
+
+/// A dialog's text field, which one it is. A click on it focuses it and puts
+/// its cursor under the pointer (`Workspace::text_field`).
+#[derive(Clone, Copy)]
+enum TextField {
+    AddPath,
+    AddName,
+    MarkdownPath,
+    SendPaths,
+    TabName,
+    PickerQuery,
+    PrQuery,
+    ReceivedQuery,
+    Form(usize),
+}
+
+impl TextField {
+    /// Its key for `text_field`'s layout records.
+    fn key(self) -> String {
+        match self {
+            TextField::AddPath => "add-path".into(),
+            TextField::AddName => "add-name".into(),
+            TextField::MarkdownPath => "md-path".into(),
+            TextField::SendPaths => "send-paths".into(),
+            TextField::TabName => "tab-name".into(),
+            TextField::PickerQuery => "url-filter".into(),
+            TextField::PrQuery => "pr-filter".into(),
+            TextField::ReceivedQuery => "received-filter".into(),
+            TextField::Form(i) => format!("form-field-{i}"),
+        }
+    }
+
+    /// Its input in the open `modal`, and whether it has the keyboard.
+    fn input(self, modal: &mut ModalState) -> Option<(&mut TextInput, bool)> {
+        Some(match (self, modal) {
+            (TextField::AddPath, ModalState::Add(m)) => {
+                (&mut m.path_input, m.focus == AddField::Path)
+            }
+            (TextField::AddName, ModalState::Add(m)) => {
+                (&mut m.name_input, m.focus == AddField::Name)
+            }
+            (TextField::MarkdownPath, ModalState::OpenMarkdown(m)) => (&mut m.path_input, true),
+            (TextField::SendPaths, ModalState::SendFiles(m)) => (&mut m.path_input, true),
+            (TextField::TabName, ModalState::ClaudeTabPicker(m)) => {
+                (&mut m.tab_name, m.name_focused)
+            }
+            (TextField::PickerQuery, ModalState::UrlPicker(m) | ModalState::WidgetPicker(m)) => {
+                (&mut m.query, true)
+            }
+            (TextField::PrQuery, ModalState::PullRequests(m)) => (&mut m.query, m.filtering),
+            (TextField::ReceivedQuery, ModalState::ReceivedFiles(m)) => (&mut m.query, m.filtering),
+            (TextField::Form(i), ModalState::PluginForm(m)) => {
+                let focused = m.focus == i && !m.submitting;
+                (m.values.get_mut(i)?, focused)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Give it the keyboard.
+    fn focus(self, modal: &mut ModalState) {
+        match (self, modal) {
+            (TextField::AddPath, ModalState::Add(m)) => m.focus = AddField::Path,
+            (TextField::AddName, ModalState::Add(m)) => m.focus = AddField::Name,
+            (TextField::TabName, ModalState::ClaudeTabPicker(m)) => m.name_focused = true,
+            (TextField::PrQuery, ModalState::PullRequests(m)) => m.filtering = true,
+            (TextField::ReceivedQuery, ModalState::ReceivedFiles(m)) => m.filtering = true,
+            (TextField::Form(i), ModalState::PluginForm(m)) if !m.submitting => m.focus = i,
+            _ => {}
+        }
+    }
 }
 
 fn note(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
@@ -239,50 +328,77 @@ fn ago(secs: u64) -> String {
 }
 
 impl Workspace {
+    /// A dialog's labelled text field: clicking it gives it the keyboard and
+    /// puts its cursor under the pointer.
+    #[allow(clippy::too_many_arguments)]
+    fn text_field(
+        &self,
+        which: TextField,
+        label: &str,
+        input: &TextInput,
+        placeholder: Option<&str>,
+        focused: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = which.key();
+        field_box(
+            SharedString::from(key.clone()),
+            label,
+            text_row(&key, input, placeholder, focused, theme).into_any_element(),
+            focused,
+            theme,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                if let Some(modal) = this.app.modal.as_mut() {
+                    if let Some((input, focused)) = which.input(modal)
+                        && let Some(at) =
+                            cursor_at(&key, input, focused, FIELD_TEXT, e.position.x, window)
+                    {
+                        input.set_cursor(at);
+                    }
+                    which.focus(modal);
+                }
+                cx.notify();
+            }),
+        )
+    }
+
     pub fn render_modal(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let modal = self.app.modal.as_ref()?;
         Some(match modal {
             ModalState::Add(m) => {
                 let mut body = vec![
-                    field(
-                        "add-path",
+                    self.text_field(
+                        TextField::AddPath,
                         "Directory",
                         &m.path_input,
                         Some("~/projects/…"),
                         m.focus == AddField::Path,
                         theme,
+                        cx,
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(ModalState::Add(m)) = this.app.modal.as_mut() {
-                            m.focus = AddField::Path;
-                        }
-                        cx.notify();
-                    }))
                     .into_any_element(),
-                    field(
-                        "add-name",
+                    self.text_field(
+                        TextField::AddName,
                         "Name",
                         &m.name_input,
                         Some("the directory's name"),
                         m.focus == AddField::Name,
                         theme,
+                        cx,
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(ModalState::Add(m)) = this.app.modal.as_mut() {
-                            m.focus = AddField::Name;
-                        }
-                        cx.notify();
-                    }))
                     .into_any_element(),
                 ];
                 if m.show_provider() {
                     let provider = m.selected_provider().unwrap_or_else(|| "local".into());
                     body.push(
-                        field(
+                        value_field(
                             "add-provider",
                             "Sessions run",
                             &format!("‹ {provider} ›"),
-                            None,
                             m.focus == AddField::Provider,
                             theme,
                         )
@@ -335,13 +451,14 @@ impl Workspace {
             }
             ModalState::OpenMarkdown(m) => {
                 let mut body = vec![
-                    field(
-                        "md-path",
+                    self.text_field(
+                        TextField::MarkdownPath,
                         "File",
                         &m.path_input,
                         Some("README.md, relative to the project"),
                         true,
                         theme,
+                        cx,
                     )
                     .into_any_element(),
                     note(
@@ -370,13 +487,14 @@ impl Workspace {
             }
             ModalState::SendFiles(m) => {
                 let mut body = vec![
-                    field(
-                        "send-paths",
+                    self.text_field(
+                        TextField::SendPaths,
                         "Files",
                         &m.path_input,
                         Some("paths, relative to the project; or drop files here"),
                         true,
                         theme,
+                        cx,
                     )
                     .into_any_element(),
                 ];
@@ -461,13 +579,14 @@ impl Workspace {
                     "Open a link"
                 };
                 let mut body = vec![
-                    field(
-                        "url-filter",
+                    self.text_field(
+                        TextField::PickerQuery,
                         "Filter",
                         &m.query,
                         Some("type to filter"),
                         true,
                         theme,
+                        cx,
                     )
                     .into_any_element(),
                 ];
@@ -536,55 +655,62 @@ impl Workspace {
                         for i in m.visible() {
                             let f = &form.fields[i];
                             let focused = i == m.focus;
-                            let value = m.values.get(i).cloned().unwrap_or_default();
-                            let shown = match f.kind {
-                                FieldKind::Select => {
-                                    let label = f
-                                        .options
-                                        .iter()
-                                        .find(|o| o.value == value)
-                                        .map(|o| {
-                                            if o.label.is_empty() {
-                                                o.value.clone()
-                                            } else {
-                                                o.label.clone()
-                                            }
-                                        })
-                                        .unwrap_or(value.clone());
-                                    format!("‹ {label} ›")
-                                }
-                                _ => value,
+                            let Some(value) = m.values.get(i) else {
+                                continue;
                             };
                             let label = if f.required {
                                 format!("{} *", f.label)
                             } else {
                                 f.label.clone()
                             };
-                            let select = f.kind == FieldKind::Select;
-                            body.push(
-                                field(
+                            let element = if f.kind == FieldKind::Select {
+                                let shown = f
+                                    .options
+                                    .iter()
+                                    .find(|o| o.value == value.as_str())
+                                    .map(|o| {
+                                        if o.label.is_empty() {
+                                            o.value.clone()
+                                        } else {
+                                            o.label.clone()
+                                        }
+                                    })
+                                    .unwrap_or_else(|| value.to_string());
+                                value_field(
                                     ("form-field", i),
                                     &label,
-                                    &shown,
-                                    f.placeholder.as_deref(),
-                                    focused && !select,
+                                    &format!("‹ {shown} ›"),
+                                    false,
                                     theme,
                                 )
-                                .when(select && focused, |d| {
+                                .when(focused, |d| {
                                     d.child(note("←/→ or click to change", theme.text_faint))
                                 })
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(ModalState::PluginForm(m)) = this.app.modal.as_mut()
-                                    {
-                                        if m.focus == i && select {
-                                            m.cycle(1);
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        if let Some(ModalState::PluginForm(m)) =
+                                            this.app.modal.as_mut()
+                                        {
+                                            if m.focus == i {
+                                                m.cycle(1);
+                                            }
+                                            m.focus = i;
                                         }
-                                        m.focus = i;
-                                    }
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
-                            );
+                                        cx.notify();
+                                    },
+                                ))
+                            } else {
+                                self.text_field(
+                                    TextField::Form(i),
+                                    &label,
+                                    value,
+                                    f.placeholder.as_deref(),
+                                    focused && !m.submitting,
+                                    theme,
+                                    cx,
+                                )
+                            };
+                            body.push(element.into_any_element());
                             if focused && let Some(help) = &f.help {
                                 body.push(note(help.clone(), theme.text_faint));
                             }
@@ -773,20 +899,15 @@ impl Workspace {
             body.push(note(n.to_string(), theme.text_muted));
         }
         body.push(
-            field(
-                "tab-name",
+            self.text_field(
+                TextField::TabName,
                 "Tab name",
                 &m.tab_name,
                 Some(&m.suggested_name()),
                 m.name_focused,
                 theme,
+                cx,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(ModalState::ClaudeTabPicker(m)) = this.app.modal.as_mut() {
-                    m.name_focused = true;
-                }
-                cx.notify();
-            }))
             .into_any_element(),
         );
         let title = match m.plugin_label() {
@@ -819,13 +940,14 @@ impl Workspace {
         let mut body = Vec::new();
         if m.filtering || !m.query.is_empty() {
             body.push(
-                field(
-                    "pr-filter",
+                self.text_field(
+                    TextField::PrQuery,
                     "Filter",
                     &m.query,
                     Some("repo, title, project…"),
                     m.filtering,
                     theme,
+                    cx,
                 )
                 .into_any_element(),
             );
@@ -966,13 +1088,14 @@ impl Workspace {
         let mut body = Vec::new();
         if m.filtering || !m.query.is_empty() {
             body.push(
-                field(
-                    "received-filter",
+                self.text_field(
+                    TextField::ReceivedQuery,
                     "Filter",
                     &m.query,
                     Some("name, project, session…"),
                     m.filtering,
                     theme,
+                    cx,
                 )
                 .into_any_element(),
             );

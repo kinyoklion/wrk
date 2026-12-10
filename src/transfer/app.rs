@@ -531,17 +531,14 @@ impl App {
                     m.clamp();
                 }
                 KeyCode::Enter => m.filtering = false,
-                KeyCode::Backspace => {
-                    m.query.pop();
-                    m.clamp();
-                }
                 KeyCode::Up => m.select_prev(),
                 KeyCode::Down => m.select_next(),
-                KeyCode::Char(c) if !ctrl => {
-                    m.query.push(c);
-                    m.selected = 0;
+                _ => {
+                    if m.query.handle_key(key) == crate::ui::input::Edit::Changed {
+                        m.selected = 0;
+                        m.clamp();
+                    }
                 }
-                _ => {}
             }
             return;
         }

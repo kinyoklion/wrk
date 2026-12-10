@@ -14,8 +14,13 @@ use wrk::ui::projects::{ProjectStatus, SessionKind, SidebarGroup, SidebarRow};
 
 use crate::chrome::{close_tab_button, icon_button, status_dot, tooltip, urgency_ink};
 use crate::menu::row_target;
+use crate::text_field::{cursor_at, text_row};
 use crate::theme::{Panel, Theme};
 use crate::workspace::{Drag, SIDEBAR_COLUMN, Workspace};
+
+/// The filter field's key for `text_field`, and its text size.
+const FILTER_FIELD: &str = "sidebar-filter";
+const FILTER_TEXT: f32 = 13.0;
 
 impl Workspace {
     pub fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -24,7 +29,6 @@ impl Workspace {
         let selected = self.app.sidebar.state.selected();
         let filter = self.app.sidebar.filter.clone();
         let editing = self.app.sidebar.filter_editing();
-        let all_selected = editing && self.app.sidebar.filter_selected;
 
         let mut rows = Vec::with_capacity(self.app.sidebar.rows.len());
         for (i, row) in self.app.sidebar.rows.iter().enumerate() {
@@ -64,7 +68,7 @@ impl Workspace {
                             .when(editing && focused, |d| {
                                 d.border_1().border_color(theme.edge_focus)
                             })
-                            .text_size(px(13.0))
+                            .text_size(px(FILTER_TEXT))
                             .cursor_text()
                             .child(
                                 svg()
@@ -74,24 +78,10 @@ impl Workspace {
                                     .text_color(theme.text_faint),
                             )
                             .child(match &filter {
-                                Some(q) => div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(
-                                        div()
-                                            .when(all_selected, |d| {
-                                                d.bg(theme.selection).rounded(px(2.0))
-                                            })
-                                            .child(q.clone()),
-                                    )
-                                    .when(editing && focused && !all_selected, |d| {
-                                        d.child(caret(theme))
-                                    })
-                                    .into_any_element(),
+                                Some(q) => {
+                                    text_row(FILTER_FIELD, q, None, editing && focused, theme)
+                                        .into_any_element()
+                                }
                                 None => div()
                                     .flex_1()
                                     .text_color(theme.text_faint)
@@ -128,12 +118,34 @@ impl Workspace {
                                         ),
                                 )
                             })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.app.focus = Focus::Projects;
-                                this.app.sidebar.start_filter();
-                                this.app.refresh_sidebar();
-                                cx.notify();
-                            }))
+                            // A click edits the query, the cursor under the
+                            // pointer.
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                                    let was_editing = this.app.focus == Focus::Projects
+                                        && this.app.sidebar.filter_editing();
+                                    let at = this.app.sidebar.filter.as_ref().and_then(|q| {
+                                        cursor_at(
+                                            FILTER_FIELD,
+                                            q,
+                                            was_editing,
+                                            FILTER_TEXT,
+                                            e.position.x,
+                                            window,
+                                        )
+                                    });
+                                    this.app.focus = Focus::Projects;
+                                    this.app.sidebar.start_filter();
+                                    if let (Some(at), Some(q)) =
+                                        (at, this.app.sidebar.filter.as_mut())
+                                    {
+                                        q.set_cursor(at);
+                                    }
+                                    this.app.refresh_sidebar();
+                                    cx.notify();
+                                }),
+                            )
                             // Clicking anywhere else stops typing into it: a
                             // query stays applied, an empty one goes.
                             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {

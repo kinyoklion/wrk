@@ -606,10 +606,10 @@ impl Workspace {
         // A sidebar filter query selected with Ctrl/Cmd+A.
         if self.app.focus == Focus::Projects
             && self.app.sidebar.filter_editing()
-            && self.app.sidebar.filter_selected
-            && let Some(q) = self.app.sidebar.filter.clone()
+            && let Some(q) = self.app.sidebar.filter.as_ref()
+            && q.all_selected
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(q));
+            cx.write_to_clipboard(ClipboardItem::new_string(q.to_string()));
             return;
         }
         let target = self.focused_pane_target();
