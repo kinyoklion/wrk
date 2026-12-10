@@ -53,6 +53,16 @@ wrk (lib)  ── App, store, settings, plugin host, remote listings, PRs,
   installed hooks run `"$WRK_BIN" hook …` against whichever frontend launched
   them. Hooks, skills, `wrk view`, `wrk review`, `wrk confirm`, `wrk notify`
   and `wrk api` therefore work in both frontends unchanged.
+* **The shell's environment.** Started from a desktop menu or launcher
+  (stdout isn't a terminal), the window has the graphical session's
+  environment. That often lacks what shell startup files add, such as
+  `~/.local/bin`, where Claude Code's native installer puts `claude`, and
+  every agent, shell and plugin inherits it. So before anything else,
+  `shell_env` runs `$SHELL` as an interactive login shell, which runs
+  `wrk-gui` again with `WRK_GUI_PRINT_ENV` set; that copy prints its
+  environment between two markers and exits, and the window adopts it, as VS
+  Code and Zed do. The shell gets 5 s. On any failure the window keeps the
+  environment it was started with and says why on stderr.
 * **Geometry.** The core sizes PTYs in cells. The GUI measures each terminal
   element when it paints, converts pixels to rows × columns with the
   terminal font's cell size, and resizes that pane on the next tick. The

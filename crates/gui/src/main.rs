@@ -14,6 +14,7 @@ mod menu;
 mod overlay;
 mod panes;
 mod review;
+mod shell_env;
 mod sidebar;
 mod terminal;
 mod theme;
@@ -86,11 +87,17 @@ impl AssetSource for Assets {
 }
 
 fn main() -> anyhow::Result<()> {
+    if shell_env::print_if_asked() {
+        return Ok(());
+    }
     wrk::run_cli_with(run_window)
 }
 
 fn run_window() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Before anything starts a thread, and before the core reads settings or
+    // launches plugins: every process wrk starts inherits this environment.
+    shell_env::adopt_when_launched_from_desktop();
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         cx.text_system()
             .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())

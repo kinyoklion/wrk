@@ -154,6 +154,10 @@ packaging/build-packages.sh            # dist/wrk_*.deb (Debian 12+, Ubuntu) and
 ```
 
 The packages install `wrk`, `wrk-md` and `wrk-gui`, with a desktop entry.
+Started from a desktop menu, the window takes the environment your login
+shell sets up (the PATH from `~/.zshrc`, `~/.bashrc` and the like), so a
+command found in a terminal, such as a `claude` in `~/.local/bin`, is found
+in the window too.
 Without Nix, building it needs a C toolchain, `cmake`, `clang`, `pkg-config`
 and the development files for xkbcommon (+x11), Wayland, Vulkan, fontconfig,
 freetype and xcb; `packaging/build-packages.sh` lists the Debian and Fedora
