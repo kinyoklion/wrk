@@ -139,6 +139,8 @@ pub struct Workspace {
     last_generations: Vec<u64>,
     last_repaint: Instant,
     autostarted: bool,
+    /// A folder chooser opened by the add dialog's Browse… is up.
+    pub browsing: bool,
     _appearance: Subscription,
     _bounds: Subscription,
 }
@@ -236,6 +238,7 @@ impl Workspace {
             last_generations: Vec::new(),
             last_repaint: Instant::now(),
             autostarted: false,
+            browsing: false,
             _appearance: appearance,
             _bounds: bounds,
         }

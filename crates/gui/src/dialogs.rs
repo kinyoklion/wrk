@@ -9,12 +9,13 @@
 use crate::scroll::EvenScroll;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    Pixels, SharedString, Stateful, div, prelude::*, px, relative, svg,
+    PathPromptOptions, Pixels, SharedString, Stateful, div, prelude::*, px, relative, svg,
 };
 use wrk::prs::PrUrgency;
 use wrk::ui::ModalState;
@@ -366,21 +367,79 @@ impl Workspace {
         )
     }
 
+    /// Pick the add-project dialog's directory in the platform's folder
+    /// chooser: the native open panel on macOS, the desktop portal's on
+    /// Linux. The choice fills the Directory field (Enter still adds), and a
+    /// chooser that can't open (no portal) says so in the dialog.
+    /// The panel isn't modal to the window, so a second click while one is
+    /// up is ignored rather than stacking another.
+    fn browse_for_project_dir(&mut self, cx: &mut Context<Self>) {
+        if self.browsing {
+            return;
+        }
+        self.browsing = true;
+        cx.notify();
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = picked.await;
+            let _ = this.update(cx, |this, cx| {
+                this.browsing = false;
+                let Some(ModalState::Add(m)) = this.app.modal.as_mut() else {
+                    return; // the dialog closed while the chooser was up
+                };
+                match picked {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(dir) = paths.first() {
+                            let home = std::env::var_os("HOME").map(PathBuf::from);
+                            m.choose_dir(dir, home.as_deref());
+                            m.focus = AddField::Path;
+                        }
+                    }
+                    Ok(Ok(None)) | Err(_) => {} // cancelled
+                    Ok(Err(e)) => m.error = Some(format!("Couldn't open a folder chooser: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn render_modal(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let modal = self.app.modal.as_ref()?;
         Some(match modal {
             ModalState::Add(m) => {
                 let mut body = vec![
-                    self.text_field(
-                        TextField::AddPath,
-                        "Directory",
-                        &m.path_input,
-                        Some("~/projects/…"),
-                        m.focus == AddField::Path,
-                        theme,
-                        cx,
-                    )
-                    .into_any_element(),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(6.0))
+                        .child(
+                            self.text_field(
+                                TextField::AddPath,
+                                "Directory",
+                                &m.path_input,
+                                Some("~/projects/…"),
+                                m.focus == AddField::Path,
+                                theme,
+                                cx,
+                            )
+                            .flex_1()
+                            .min_w_0(),
+                        )
+                        .child(
+                            text_button("add-browse", "Browse…", theme)
+                                .mb(px(4.0))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.browse_for_project_dir(cx);
+                                })),
+                        )
+                        .into_any_element(),
                     self.text_field(
                         TextField::AddName,
                         "Name",
@@ -415,6 +474,14 @@ impl Workspace {
                     );
                 }
                 body.push(note("Tab moves between fields.", theme.text_faint));
+                if self.browsing {
+                    // The panel floats on its own and can sit behind the
+                    // window, where another click on Browse… would seem dead.
+                    body.push(note(
+                        "A folder chooser is open; it may be behind this window.",
+                        theme.text_muted,
+                    ));
+                }
                 if let Some(e) = &m.error {
                     body.push(note(e.clone(), theme.ink.red));
                 }
