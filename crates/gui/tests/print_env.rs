@@ -9,7 +9,7 @@ fn it_prints_its_environment_between_markers_without_opening_a_window() {
         .env("WRK_GUI_PRINT_ENV", "MARK")
         .env("FROM_SHELL", "a=b\nc")
         // Were the marker ignored, the window would fail to open here rather
-        // than appear.
+        // than appear (on Linux).
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .output()

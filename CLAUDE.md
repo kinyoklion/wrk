@@ -202,6 +202,11 @@ turns a GPUI `Keystroke` into a crossterm `KeyEvent`, so every binding, modal
 and passthrough rule is shared; the GUI adds only window keys (Ctrl+Shift+C/V,
 Ctrl+,, Ctrl+=/-/0, Shift+PgUp/PgDn; on macOS the ⌘ scheme below). `wrk-gui` with a subcommand is the wrk
 CLI (`run_cli_with(run_window)`), so the `$WRK_BIN hook …` it exports works.
+Started from a desktop menu (stdout isn't a terminal), `run_window` first
+adopts the login shell's environment (`shell_env.rs`: `$SHELL -l -i -c
+'<wrk-gui>'` with `WRK_GUI_PRINT_ENV` set makes `main` print it and exit), so
+agents, shells and plugins find what shell startup files put on PATH. It sets
+environment variables, so keep it before anything that starts a thread.
 The clipboard goes through `frontend::set_clipboard_sink` (falls back to OSC
 52 in the TUI). A 16 ms GPUI timer runs `Workspace::tick`, which sizes PTYs
 from where the terminals were last painted (`PaneBounds`, cleared each render
