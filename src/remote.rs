@@ -358,6 +358,7 @@ pub fn synthesize(
             })
             .collect(),
         session_names: Default::default(),
+        documents: Vec::new(),
         plugin: Some(plugin.to_string()),
         plugin_config: listed.config.clone(),
         remote: Some(RemoteMeta {

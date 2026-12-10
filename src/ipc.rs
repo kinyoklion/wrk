@@ -299,6 +299,10 @@ pub struct OpenRequest {
     /// project's session. `None` falls back to the active project.
     #[serde(default)]
     pub project: Option<String>,
+    /// The agent tab it came from (`WRK_TAB`), which the sidebar lists the
+    /// document under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
 }
 
 /// A status push from an agent hook (`wrk hook`), tagging the originating tab.
@@ -572,6 +576,7 @@ mod tests {
         let req = Request::Open(OpenRequest {
             path: "/tmp/doc.md".to_string(),
             project: Some("web".to_string()),
+            tab: Some("tab3".to_string()),
         });
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains(r#""cmd":"open""#));
@@ -669,6 +674,7 @@ mod tests {
             Request::Open(OpenRequest {
                 path: "/a/b.md".to_string(),
                 project: None,
+                tab: None,
             })
         );
     }
@@ -887,6 +893,7 @@ mod tests {
             &Request::Open(OpenRequest {
                 path: "/x.md".into(),
                 project: None,
+                tab: None,
             }),
         )
         .unwrap();

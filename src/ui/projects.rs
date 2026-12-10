@@ -87,6 +87,9 @@ pub struct SessionInfo {
     pub pr: Option<crate::prs::PrMarker>,
     /// Shown dimmed after the name: a listing plugin's note for the session.
     pub note: Option<String>,
+    /// A document listed under the agent session that opened it (the row
+    /// above it, or the one above that's), indented one step further.
+    pub nested: bool,
 }
 
 /// What the sidebar lists under one project.
@@ -546,12 +549,17 @@ impl ProjectSidebar {
             )
         });
         let marker_width = marker.as_ref().map_or(0, |m| m.width());
-        let room = width.saturating_sub(cell_width(INDENT) + cell_width(glyph) + marker_width);
+        let indent = if session.nested {
+            INDENT.repeat(2)
+        } else {
+            INDENT.to_string()
+        };
+        let room = width.saturating_sub(cell_width(&indent) + cell_width(glyph) + marker_width);
         let name = truncate_to_width(&session.name, room);
         // The note gets what the name and the marker leave, so it's cut first.
         let note_room = room.saturating_sub(cell_width(&name));
         let mut spans = vec![
-            Span::raw(INDENT),
+            Span::raw(indent),
             Span::styled(glyph, Style::default().fg(color)),
             Span::styled(name, name_style),
         ];
@@ -691,6 +699,7 @@ mod tests {
             shell_passthrough: None,
             claude_sessions: vec![],
             session_names: BTreeMap::new(),
+            documents: Vec::new(),
             plugin: None,
             plugin_config: BTreeMap::new(),
             remote: None,
@@ -733,6 +742,7 @@ mod tests {
             name: name.to_string(),
             kind: SessionKind::Agent(ProjectStatus::Waiting),
             active: false,
+            nested: false,
         }
     }
 
@@ -1120,6 +1130,24 @@ mod tests {
             sessions: vec![noted("main", "$12", false)],
         });
         assert!(keys(&sb).is_empty());
+    }
+
+    #[test]
+    fn a_document_an_agent_opened_is_indented_under_it() {
+        let doc = |name: &str, nested: bool| SessionInfo {
+            kind: SessionKind::Markdown,
+            nested,
+            ..agent(name)
+        };
+        let mut sb = ProjectSidebar::default();
+        sb.rebuild(&local(&store(&["wrk"])), |_| ProjectView {
+            loaded: true,
+            sessions: vec![agent("main"), doc("plan.md", true), doc("notes.md", false)],
+        });
+        let lines = rendered(&mut sb, Rect::new(0, 0, 24, 6));
+        assert_eq!(lines[2], "│  ● main              │");
+        assert_eq!(lines[3], "│    ▤ plan.md         │");
+        assert_eq!(lines[4], "│  ▤ notes.md          │");
     }
 
     #[test]

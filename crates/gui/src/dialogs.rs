@@ -632,6 +632,7 @@ impl Workspace {
                 )
             }
             ModalState::PullRequests(m) => self.render_pr_list(m, theme, cx),
+            ModalState::ReceivedFiles(m) => self.render_received_list(m, theme, cx),
             ModalState::ContextMenu(m) => self.render_context_menu(m, theme, cx),
         })
     }
@@ -939,6 +940,119 @@ impl Workspace {
             ))
             .into_any_element();
         dialog(theme, 720.0, "Pull requests", body, Some(footer), cx)
+    }
+
+    fn render_received_list(
+        &self,
+        m: &wrk::ui::received::ReceivedListModal,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut body = Vec::new();
+        if m.filtering || !m.query.is_empty() {
+            body.push(
+                field(
+                    "received-filter",
+                    "Filter",
+                    &m.query,
+                    Some("name, project, session…"),
+                    m.filtering,
+                    theme,
+                )
+                .into_any_element(),
+            );
+        }
+        let visible = m.visible();
+        for (row_index, &i) in visible.iter().enumerate() {
+            let row = &m.rows[i];
+            let selected = row_index == m.selected;
+            let mut detail = vec![
+                wrk::transfer::human_size(row.file.size),
+                wrk::ui::received::ago(m.now, row.file.received_at),
+                row.origin(),
+            ];
+            if !row.exists {
+                detail.insert(0, "gone".to_string());
+            }
+            body.push(
+                list_row(("received", row_index), selected, theme)
+                    .py(px(5.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(13.5))
+                                    .when(!row.exists, |d| {
+                                        d.line_through().text_color(theme.text_muted)
+                                    })
+                                    .child(row.name()),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child(detail.join(" · ")),
+                            ),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            if let Some(ModalState::ReceivedFiles(m)) = this.app.modal.as_mut() {
+                                m.selected = row_index;
+                            }
+                            if e.click_count >= 2 {
+                                this.send_key(KeyCode::Enter, KeyModifiers::NONE, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if visible.is_empty() {
+            body.push(note(
+                if m.rows.is_empty() {
+                    "No files yet. Files a plugin's session sends to this machine show up here."
+                } else {
+                    "Nothing matches."
+                },
+                theme.text_muted,
+            ));
+        }
+        let reveal = if cfg!(target_os = "macos") {
+            "Show in Finder"
+        } else {
+            "Show in folder"
+        };
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .child(key_buttons(
+                &[
+                    ("Filter", KeyCode::Char('/'), false),
+                    ("Forget", KeyCode::Char('d'), false),
+                    ("Copy path", KeyCode::Char('y'), false),
+                    ("View in wrk", KeyCode::Char('v'), false),
+                    (reveal, KeyCode::Char('r'), false),
+                    ("Open", KeyCode::Enter, true),
+                ],
+                theme,
+                cx,
+            ))
+            .into_any_element();
+        dialog(theme, 720.0, "Received files", body, Some(footer), cx)
     }
 
     pub fn render_hooks_offer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

@@ -204,6 +204,7 @@ fn cmd_view(path: &Path) -> Result<()> {
         let req = ipc::Request::Open(ipc::OpenRequest {
             path: abs.to_string_lossy().into_owned(),
             project: std::env::var("WRK_PROJECT").ok(),
+            tab: std::env::var("WRK_TAB").ok().filter(|t| !t.is_empty()),
         });
         if ipc::send(Path::new(&sock), &req).is_ok() {
             println!("opened {} in wrk", abs.display());
@@ -609,6 +610,7 @@ fn cmd_add(path: &Path, name: Option<String>) -> Result<()> {
         shell_passthrough: None,
         claude_sessions: vec![],
         session_names: BTreeMap::new(),
+        documents: Vec::new(),
         plugin: None,
         plugin_config: BTreeMap::new(),
         remote: None,
@@ -727,14 +729,18 @@ fn new_status_id() -> String {
     )
 }
 
-/// A read-only markdown document tab within a project's primary pane. Unlike
-/// Claude tabs these are ephemeral — they hold no PTY, aren't persisted to
-/// `projects.toml`, and are dropped when the project is unloaded.
+/// A read-only markdown document tab within a project's primary pane. It
+/// holds no PTY; its path (and the session that opened it) is persisted to
+/// `projects.toml` as a [`store::DocumentRef`], so it reopens with its project
+/// until it is closed or its file is gone.
 pub struct MarkdownTab {
     /// Display name shown in the tab strip (the file's name).
     pub name: String,
     /// Absolute path to the source file (used for reload).
     pub path: PathBuf,
+    /// The session id of the agent tab that opened it (`wrk view` from that
+    /// tab, or a file its session sent). The sidebar nests it under that tab.
+    pub opened_by: Option<String>,
     /// Raw markdown source. Re-rendered whenever the pane width changes so that
     /// tables lay out to the available width.
     pub source: String,
@@ -870,6 +876,76 @@ impl ProjectSession {
     pub fn claude_tabs_mut(&mut self) -> impl Iterator<Item = &mut ClaudeTab> {
         self.tabs.iter_mut().filter_map(Tab::as_claude_mut)
     }
+
+    /// Move each document opened by an agent tab here to just after that tab
+    /// (see [`nested_order`]), keeping the shown tab shown.
+    pub fn nest_documents(&mut self) {
+        let order = nested_order(&self.tabs.iter().map(tab_slot).collect::<Vec<_>>());
+        if order.iter().enumerate().all(|(at, &from)| at == from) {
+            return;
+        }
+        let mut old: Vec<Option<Tab>> = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.active_tab = order
+            .iter()
+            .position(|&from| from == self.active_tab)
+            .unwrap_or(0);
+        self.tabs = order
+            .into_iter()
+            .filter_map(|from| old[from].take())
+            .collect();
+    }
+}
+
+/// Where a tab sits in [`nested_order`]: an agent tab with its session id, or
+/// a document with the session id that opened it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabSlot<'a> {
+    Agent(Option<&'a str>),
+    Document(Option<&'a str>),
+}
+
+pub(crate) fn tab_slot(tab: &Tab) -> TabSlot<'_> {
+    match tab {
+        Tab::Claude(c) => TabSlot::Agent(c.session_id.as_deref()),
+        Tab::Markdown(m) => TabSlot::Document(m.opened_by.as_deref()),
+    }
+}
+
+/// The opener of a document in `slots` that the sidebar lists it under: an
+/// agent tab among `slots` whose session opened it.
+pub fn nests_under(slots: &[TabSlot<'_>], slot: TabSlot<'_>) -> bool {
+    match slot {
+        TabSlot::Document(Some(id)) => slots.contains(&TabSlot::Agent(Some(id))),
+        _ => false,
+    }
+}
+
+/// The order a project's tabs are kept (and listed) in, as indices into
+/// `slots`: every tab where it is, except that a document an agent tab here
+/// opened follows that tab (with its other documents, in their order). A
+/// document with no such opener stays where it was.
+pub fn nested_order(slots: &[TabSlot<'_>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(slots.len());
+    let mut placed = vec![false; slots.len()];
+    for (i, &slot) in slots.iter().enumerate() {
+        if placed[i] || nests_under(slots, slot) {
+            continue;
+        }
+        order.push(i);
+        placed[i] = true;
+        if let TabSlot::Agent(Some(id)) = slot {
+            for (j, &doc) in slots.iter().enumerate() {
+                if !placed[j] && doc == TabSlot::Document(Some(id)) {
+                    order.push(j);
+                    placed[j] = true;
+                }
+            }
+        }
+    }
+    order
 }
 
 pub struct App {
@@ -959,6 +1035,8 @@ pub struct App {
     pub next_create_ticket: u64,
     /// The pull requests sessions opened: recorded, polled, and plugins'.
     pub prs: prs::PrTracker,
+    /// The files sessions sent here, newest first (the `Alt+j` list).
+    pub received: transfer::received::ReceivedStore,
 }
 
 impl App {
@@ -984,6 +1062,10 @@ impl App {
         for w in settings.prs.warnings().into_iter().chain(prs_warning) {
             push_error(&mut error, w);
         }
+        let received = transfer::received::ReceivedStore::load().unwrap_or_else(|e| {
+            push_error(&mut error, format!("received files: {e:#}"));
+            Default::default()
+        });
         let mut app = Self {
             store,
             settings,
@@ -1024,6 +1106,7 @@ impl App {
             api_creates: Vec::new(),
             next_create_ticket: 1,
             prs,
+            received,
         };
         app.plugin_names = app.settings.plugin_names();
         app.refresh_sidebar();
@@ -1200,6 +1283,8 @@ impl App {
         let shell_inner = layout.shell_inner();
         let base_env = self.base_pty_env(&project.name);
         let sidebar_hidden = self.sidebar_hidden;
+        let cell_size = self.cell_size();
+        let mut documents_dropped = false;
 
         let session = self.sessions.entry(project.name.clone()).or_default();
 
@@ -1247,6 +1332,24 @@ impl App {
                     }));
                 }
             }
+            // The documents open when it was last open, but for any whose
+            // file is gone (or no longer reads): those are forgotten.
+            for doc in &project.documents {
+                match build_markdown_tab(
+                    doc.path.clone(),
+                    self.md_theme,
+                    self.prefers_dark,
+                    self.heading_images,
+                    cell_size,
+                ) {
+                    Ok(Tab::Markdown(mut md)) => {
+                        md.opened_by = doc.session_id.clone();
+                        session.tabs.push(Tab::Markdown(md));
+                    }
+                    _ => documents_dropped = true,
+                }
+            }
+            session.nest_documents();
         }
 
         // `self.tab_strip_shown`, inlined: `session` mutably borrows `self`.
@@ -1307,8 +1410,9 @@ impl App {
             let _ = p.resize(shell_inner.height, shell_inner.width);
         }
 
-        // Persist any freshly-assigned session IDs so the next open resumes them.
-        if assigned_new {
+        // Persist any freshly-assigned session IDs so the next open resumes
+        // them, and forget documents whose files are gone.
+        if assigned_new || documents_dropped {
             self.persist_claude_sessions(&project.name);
         }
 
@@ -2096,8 +2200,13 @@ impl App {
                 result,
                 ticket: Some(ticket),
             } => self.finish_api_create(&plugin, ticket, result),
-            plugin::PluginEvent::Received { project, files, .. } => {
-                self.finish_receive(&project, files);
+            plugin::PluginEvent::Received {
+                project,
+                session_id,
+                files,
+                ..
+            } => {
+                self.finish_receive(&project, session_id, files);
             }
             plugin::PluginEvent::Sent { send, results, .. } => self.finish_send(send, results),
         }
@@ -2295,13 +2404,29 @@ impl App {
     /// project's session (must be loaded). If that project is the active one,
     /// focus the new tab. Shared by the modal (`open_markdown_tab`) and IPC.
     fn add_markdown_tab(&mut self, project_name: &str, path: PathBuf) -> Result<()> {
-        let tab = build_markdown_tab(
+        self.add_document(project_name, path, None)
+    }
+
+    /// [`add_markdown_tab`](Self::add_markdown_tab) for a document an agent
+    /// session opened: `opened_by` is that session's id, which the sidebar
+    /// lists the document under. The project's open documents are saved, so
+    /// it reopens on the next launch.
+    fn add_document(
+        &mut self,
+        project_name: &str,
+        path: PathBuf,
+        opened_by: Option<String>,
+    ) -> Result<()> {
+        let mut tab = build_markdown_tab(
             path,
             self.md_theme,
             self.prefers_dark,
             self.heading_images,
             self.cell_size(),
         )?;
+        if let Tab::Markdown(md) = &mut tab {
+            md.opened_by = opened_by;
+        }
         let session = self
             .sessions
             .get_mut(project_name)
@@ -2322,12 +2447,25 @@ impl App {
             None => {
                 session.tabs.push(tab);
                 session.active_tab = session.tabs.len() - 1;
+                session.nest_documents();
             }
         }
         if self.active_project_name.as_deref() == Some(project_name) {
             self.focus = Focus::Claude;
         }
+        self.persist_claude_sessions(project_name);
         Ok(())
+    }
+
+    /// The session id of the agent tab `status_id` (its `WRK_TAB`) in project
+    /// `project_name`, if it is open there and has one.
+    fn tab_session_id(&self, project_name: &str, status_id: &str) -> Option<String> {
+        self.sessions
+            .get(project_name)?
+            .claude_tabs()
+            .find(|t| t.status_id == status_id)?
+            .session_id
+            .clone()
     }
 
     /// Handle an [`ipc::OpenRequest`] from `wrk view`: open the file in its
@@ -2339,7 +2477,11 @@ impl App {
             push_error(&mut self.error, "wrk view: no active project".into());
             return;
         };
-        if let Err(e) = self.add_markdown_tab(&project, PathBuf::from(&req.path)) {
+        let opened_by = req
+            .tab
+            .as_deref()
+            .and_then(|tab| self.tab_session_id(&project, tab));
+        if let Err(e) = self.add_document(&project, PathBuf::from(&req.path), opened_by) {
             push_error(&mut self.error, format!("wrk view: {e}"));
         }
     }
@@ -2520,7 +2662,7 @@ impl App {
         // hosts a different session (Claude `/clear`/`/resume`, or a Kimi id
         // learned for the first time): adopt it so a restart resumes it, rename
         // the tab if it's a genuinely different conversation, and persist.
-        let mut changed_project: Option<String> = None;
+        let mut changed_project: Option<(String, Option<String>, String)> = None;
         'outer: for (project_name, session) in self.sessions.iter_mut() {
             for tab in session.claude_tabs_mut() {
                 if tab.status_id != update.tab {
@@ -2545,21 +2687,33 @@ impl App {
                     if let Some(name) = switched_tab_name(&tab.name, id, names, continued) {
                         tab.name = name;
                     }
-                    tab.session_id = Some(id.clone());
-                    changed_project = Some(project_name.clone());
+                    let old = tab.session_id.replace(id.clone());
+                    changed_project = Some((project_name.clone(), old, id.clone()));
                 }
                 break 'outer;
             }
         }
-        if let Some(project_name) = changed_project {
+        if let Some((project_name, old, new)) = changed_project {
+            // The tab's documents stay with the tab.
+            if let Some(old) = old
+                && let Some(session) = self.sessions.get_mut(&project_name)
+            {
+                for tab in &mut session.tabs {
+                    if let Tab::Markdown(md) = tab
+                        && md.opened_by.as_deref() == Some(old.as_str())
+                    {
+                        md.opened_by = Some(new.clone());
+                    }
+                }
+            }
             self.persist_claude_sessions(&project_name);
         }
     }
 
-    /// Close the currently active tab. Markdown tabs are closed freely; a Claude
-    /// tab is only closed when another Claude tab remains, so a project always
-    /// keeps at least one Claude session. Persists only when a Claude tab was
-    /// removed (markdown tabs aren't tracked in `projects.toml`).
+    /// Close the currently active tab. Markdown tabs are closed freely (and
+    /// forgotten); a Claude tab is only closed when another Claude tab remains,
+    /// so a project always keeps at least one Claude session. The documents a
+    /// closed agent tab opened stay open, listed on their own.
     fn close_active_tab(&mut self) {
         let Some(project_name) = self.active_project_name.clone() else {
             return;
@@ -2635,8 +2789,9 @@ impl App {
         if session.active_tab >= session.tabs.len() {
             session.active_tab = session.tabs.len().saturating_sub(1);
         }
+        // A closed document is forgotten; a closed agent tab's documents stay.
+        self.persist_claude_sessions(&project_name);
         if removed_claude {
-            self.persist_claude_sessions(&project_name);
             self.notify_plugin_close(&project_name, closed_session_id);
         }
     }
@@ -2733,17 +2888,29 @@ impl App {
         }
     }
 
-    /// Write the current set of Claude tabs back to the project store and save.
+    /// Write the current set of Claude tabs, and the open documents, back to
+    /// the project store and save.
     fn persist_claude_sessions(&mut self, project_name: &str) {
-        let tabs = match self.sessions.get(project_name) {
-            Some(s) => s
-                .claude_tabs()
-                .map(|t| SessionRef {
-                    name: t.name.clone(),
-                    session_id: t.session_id.clone(),
-                    harness: t.harness,
-                })
-                .collect::<Vec<_>>(),
+        let (tabs, documents) = match self.sessions.get(project_name) {
+            Some(s) => (
+                s.claude_tabs()
+                    .map(|t| SessionRef {
+                        name: t.name.clone(),
+                        session_id: t.session_id.clone(),
+                        harness: t.harness,
+                    })
+                    .collect::<Vec<_>>(),
+                s.tabs
+                    .iter()
+                    .filter_map(|t| match t {
+                        Tab::Markdown(m) => Some(store::DocumentRef {
+                            path: m.path.clone(),
+                            session_id: m.opened_by.clone(),
+                        }),
+                        Tab::Claude(_) => None,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             None => return,
         };
         let Some(p) = self
@@ -2761,6 +2928,7 @@ impl App {
         // None` only until its first spawn (a UUID is minted then); a Kimi tab
         // until its SessionStart hook reveals the id — after which restarts resume.
         p.claude_sessions = tabs;
+        p.documents = documents;
         p.remember_live_session_names();
         if let Err(e) = store::save(&self.store) {
             push_error(&mut self.error, format!("save failed: {e}"));
@@ -2870,6 +3038,7 @@ fn reconcile_remote_tabs(session: &mut ProjectSession, listed: &[SessionRef]) {
     let at = shown.and_then(|id| tabs.iter().position(|t| identity(t) == id));
     session.active_tab = at.unwrap_or(session.active_tab.min(tabs.len().saturating_sub(1)));
     session.tabs = tabs;
+    session.nest_documents();
 }
 
 /// The new name for a tab whose session id just changed to `new_id`, or `None`
@@ -3020,6 +3189,14 @@ fn spawn_agent_tab(
     Ok(())
 }
 
+/// A document tab's name: its file's name.
+fn document_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("markdown")
+        .to_string()
+}
+
 /// Read a markdown file at an absolute `path` into a [`Tab`]. Rendering is
 /// deferred to the first draw, when the pane width is known (see
 /// [`MarkdownTab::ensure_rendered`]).
@@ -3032,14 +3209,11 @@ fn build_markdown_tab(
 ) -> Result<Tab> {
     let source =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("markdown")
-        .to_string();
+    let name = document_name(&path);
     Ok(Tab::Markdown(MarkdownTab {
         name,
         path,
+        opened_by: None,
         source,
         rendered: wrk_markdown::RenderedDoc::default(),
         render_width: 0,
@@ -3864,6 +4038,7 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         }
         GlobalAction::SendFiles => app.open_send_files(),
         GlobalAction::PullRequests => app.open_pr_list(),
+        GlobalAction::ReceivedFiles => app.open_received_list(),
         GlobalAction::OpenMarkdown => {
             if app.active_project_name.is_none() {
                 push_error(&mut app.error, "open markdown: open a project first".into());
@@ -4005,6 +4180,11 @@ fn handle_paste(app: &mut App, content: String, body: Rect) {
                 }
             }
             ModalState::PullRequests(m) if m.filtering => {
+                m.query
+                    .push_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
+                m.selected = 0;
+            }
+            ModalState::ReceivedFiles(m) if m.filtering => {
                 m.query
                     .push_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
                 m.selected = 0;
@@ -4268,6 +4448,10 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         app.pr_list_key(key, body);
         return Ok(());
     }
+    if matches!(app.modal, Some(ModalState::ReceivedFiles(_))) {
+        app.received_list_key(key, body);
+        return Ok(());
+    }
     if let Some(ModalState::ContextMenu(m)) = app.modal.as_mut() {
         if m.key(key) {
             let Some(ModalState::ContextMenu(m)) = app.modal.take() else {
@@ -4338,6 +4522,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                         shell_passthrough: None,
                         claude_sessions: vec![],
                         session_names: BTreeMap::new(),
+                        documents: Vec::new(),
                         plugin: provider,
                         plugin_config: BTreeMap::new(),
                         remote: None,
@@ -4496,8 +4681,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             },
             _ => {}
         },
-        // Handled at the top, by `App::pr_list_key`.
-        ModalState::PullRequests(_) | ModalState::ContextMenu(_) => {}
+        // Handled at the top, by `App::pr_list_key` / `received_list_key`.
+        ModalState::PullRequests(_) | ModalState::ReceivedFiles(_) | ModalState::ContextMenu(_) => {
+        }
         ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => match key.code {
             KeyCode::Esc => consumed_modal = Some(()),
             KeyCode::Up => m.select_prev(),
@@ -5716,6 +5902,7 @@ mod tests {
         Tab::Markdown(MarkdownTab {
             name: name.to_string(),
             path: PathBuf::from(name),
+            opened_by: None,
             source: "x".to_string(),
             rendered: wrk_markdown::RenderedDoc::default(),
             render_width: 0,
@@ -6018,6 +6205,7 @@ mod tests {
                 })
                 .collect(),
             session_names: BTreeMap::new(),
+            documents: Vec::new(),
             plugin: None,
             plugin_config: BTreeMap::new(),
             remote: None,
@@ -6717,6 +6905,7 @@ mod tests {
             shell_passthrough: None,
             claude_sessions: vec![],
             session_names: BTreeMap::new(),
+            documents: Vec::new(),
             plugin: None,
             plugin_config: BTreeMap::new(),
             remote: None,
@@ -7096,5 +7285,205 @@ mod tests {
         app.open_project("p", None, crate::api::tests::BODY);
         let tab = shown_tab(&app);
         assert!(tab.pane.is_some() && tab.exited.is_none());
+    }
+
+    fn opened_by(md: Option<&str>, name: &str) -> Tab {
+        let mut tab = md_tab(name);
+        if let Tab::Markdown(m) = &mut tab {
+            m.opened_by = md.map(String::from);
+        }
+        tab
+    }
+
+    fn agent_with(name: &str, id: Option<&str>) -> Tab {
+        let mut tab = claude_tab(name);
+        if let Tab::Claude(c) = &mut tab {
+            c.session_id = id.map(String::from);
+        }
+        tab
+    }
+
+    #[test]
+    fn documents_follow_the_agent_tab_that_opened_them() {
+        use crate::TabSlot::{Agent, Document};
+        // a, b agents; docs by b, by nobody, by a, by a session not open here.
+        let slots = [
+            Agent(Some("a")),
+            Agent(Some("b")),
+            Document(Some("b")),
+            Document(None),
+            Document(Some("a")),
+            Document(Some("gone")),
+        ];
+        assert_eq!(crate::nested_order(&slots), vec![0, 4, 1, 2, 3, 5]);
+        assert!(crate::nests_under(&slots, slots[2]));
+        assert!(!crate::nests_under(&slots, slots[3]));
+        assert!(!crate::nests_under(&slots, slots[5]));
+        assert!(!crate::nests_under(&slots, slots[0]));
+        // An agent with no id nests nothing.
+        assert_eq!(
+            crate::nested_order(&[Agent(None), Document(None), Agent(Some("x"))]),
+            vec![0, 1, 2]
+        );
+
+        let mut session = ProjectSession {
+            tabs: vec![
+                agent_with("a", Some("a")),
+                agent_with("b", Some("b")),
+                opened_by(Some("a"), "a.md"),
+            ],
+            active_tab: 2,
+            ..Default::default()
+        };
+        session.nest_documents();
+        let names: Vec<_> = session.tabs.iter().map(Tab::name).collect();
+        assert_eq!(names, ["a", "a.md", "b"]);
+        assert_eq!(session.active_tab, 1, "the shown document stays shown");
+    }
+
+    /// `wrk view` from an agent tab opens the document under that tab, and the
+    /// project's documents are saved with it; closing one forgets it.
+    #[test]
+    fn a_viewed_document_nests_under_its_tab_and_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("plan.md");
+        std::fs::write(&doc, "# plan").unwrap();
+        let mut app = agent_app(dir.path(), "exec cat", "main-id");
+        app.open_project("p", None, crate::api::tests::BODY);
+        app.add_claude_tab(
+            "side".into(),
+            HarnessKind::Claude,
+            Some("side-id".into()),
+            crate::api::tests::BODY,
+        );
+        assert_eq!(app.sessions["p"].tabs.len(), 2);
+        let main_tab = app.sessions["p"].tabs[0]
+            .as_claude()
+            .unwrap()
+            .status_id
+            .clone();
+
+        app.handle_request(
+            crate::ipc::Request::Open(crate::ipc::OpenRequest {
+                path: doc.to_string_lossy().into_owned(),
+                project: Some("p".into()),
+                tab: Some(main_tab),
+            }),
+            crate::ipc::Reply::default(),
+        );
+        let names: Vec<_> = app.sessions["p"].tabs.iter().map(Tab::name).collect();
+        assert_eq!(names, ["main", "plan.md", "side"]);
+        assert_eq!(app.sessions["p"].active_tab, 1);
+        let docs = &app.store.find("p").unwrap().documents;
+        assert_eq!(
+            docs,
+            &[crate::store::DocumentRef {
+                path: doc.clone(),
+                session_id: Some("main-id".into()),
+            }]
+        );
+        let view = crate::ui::project_view(
+            &app.sessions,
+            app.store.find("p").unwrap(),
+            true,
+            &std::collections::HashMap::new(),
+        );
+        let nested: Vec<_> = view.sessions.iter().map(|s| s.nested).collect();
+        assert_eq!(nested, [false, true, false]);
+
+        // The tab moves to another session: its document goes with it.
+        app.handle_status_update(crate::ipc::StatusUpdate {
+            tab: app.sessions["p"].tabs[0]
+                .as_claude()
+                .unwrap()
+                .status_id
+                .clone(),
+            kind: crate::status::StatusKind::Stopped,
+            session_id: Some("cleared-id".into()),
+            source: Some("clear".into()),
+        });
+        assert_eq!(
+            app.store.find("p").unwrap().documents[0]
+                .session_id
+                .as_deref(),
+            Some("cleared-id")
+        );
+
+        app.close_active_tab();
+        assert!(app.store.find("p").unwrap().documents.is_empty());
+        assert_eq!(app.sessions["p"].tabs.len(), 2);
+    }
+
+    /// A project's saved documents reopen with it, nested under their
+    /// sessions; one whose file is gone is dropped and forgotten. The sidebar
+    /// lists them the same way before the project opens.
+    #[test]
+    fn saved_documents_reopen_with_their_project_unless_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept.md");
+        std::fs::write(&kept, "# kept").unwrap();
+        let loose = dir.path().join("loose.md");
+        std::fs::write(&loose, "# loose").unwrap();
+        let mut app = agent_app(dir.path(), "exec cat", "main-id");
+        app.store.projects[0]
+            .claude_sessions
+            .push(crate::store::SessionRef {
+                name: "side".into(),
+                session_id: Some("side-id".into()),
+                harness: HarnessKind::Claude,
+            });
+        app.store.projects[0].documents = vec![
+            crate::store::DocumentRef {
+                path: loose.clone(),
+                session_id: None,
+            },
+            crate::store::DocumentRef {
+                path: dir.path().join("deleted.md"),
+                session_id: Some("main-id".into()),
+            },
+            crate::store::DocumentRef {
+                path: kept.clone(),
+                session_id: Some("main-id".into()),
+            },
+        ];
+
+        let view = crate::ui::project_view(
+            &app.sessions,
+            app.store.find("p").unwrap(),
+            false,
+            &std::collections::HashMap::new(),
+        );
+        let listed: Vec<_> = view
+            .sessions
+            .iter()
+            .map(|s| (s.name.as_str(), s.nested))
+            .collect();
+        let expected = [
+            ("main", false),
+            ("kept.md", true),
+            ("side", false),
+            ("loose.md", false),
+        ];
+        assert_eq!(listed, expected);
+
+        app.open_project("p", Some(1), crate::api::tests::BODY);
+        let session = &app.sessions["p"];
+        let names: Vec<_> = session.tabs.iter().map(Tab::name).collect();
+        assert_eq!(names, expected.map(|(name, _)| name));
+        assert_eq!(session.active_tab, 1, "the sidebar row's index is its tab");
+        let saved: Vec<_> = app.store.find("p").unwrap().documents.clone();
+        assert_eq!(
+            saved,
+            [
+                crate::store::DocumentRef {
+                    path: kept,
+                    session_id: Some("main-id".into()),
+                },
+                crate::store::DocumentRef {
+                    path: loose,
+                    session_id: None,
+                },
+            ]
+        );
     }
 }

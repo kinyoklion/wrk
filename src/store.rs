@@ -37,6 +37,17 @@ pub struct SessionRef {
     pub harness: HarnessKind,
 }
 
+/// A document open in a project: its file, and the agent session that opened
+/// it (`wrk view` from that session, or a file it sent), which the sidebar
+/// lists it under.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentRef {
+    pub path: PathBuf,
+    /// The opening tab's session id; `None` for one opened from wrk itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Project {
     pub name: String,
@@ -68,6 +79,11 @@ pub struct Project {
     /// label past sessions. Backfilled from `claude_sessions` on load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_names: BTreeMap<String, String>,
+    /// The documents (markdown tabs) open in this project, in tab order, so
+    /// they reopen with it on the next launch. One whose file is gone is
+    /// dropped when the project opens. TOML: `[[project.document]]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "document")]
+    pub documents: Vec<DocumentRef>,
     /// Session provider. `None` (the default, and the only value for configs
     /// written before plugins existed) means wrk's built-in local session
     /// management — a harness PTY per tab. `Some(name)` routes every session
@@ -283,6 +299,7 @@ mod tests {
                 shell_passthrough: None,
                 claude_sessions: vec![],
                 session_names: BTreeMap::new(),
+                documents: Vec::new(),
                 plugin: None,
                 plugin_config: BTreeMap::new(),
                 remote: None,
@@ -297,6 +314,7 @@ mod tests {
                 shell_passthrough: Some(true),
                 claude_sessions: vec![],
                 session_names: BTreeMap::new(),
+                documents: Vec::new(),
                 plugin: None,
                 plugin_config: BTreeMap::new(),
                 remote: None,
@@ -318,6 +336,7 @@ mod tests {
             shell_passthrough: None,
             claude_sessions: vec![],
             session_names: BTreeMap::new(),
+            documents: Vec::new(),
             plugin: None,
             plugin_config: BTreeMap::new(),
             remote: None,
@@ -354,6 +373,7 @@ mod tests {
                     harness: HarnessKind::Claude,
                 }],
                 session_names: BTreeMap::new(),
+                documents: Vec::new(),
                 plugin: None,
                 plugin_config: BTreeMap::new(),
                 remote: None,
@@ -396,6 +416,16 @@ mod tests {
                     ("uuid-1".into(), "c".into()),
                     ("session_abc".into(), "k".into()),
                 ]),
+                documents: vec![
+                    DocumentRef {
+                        path: "/tmp/p/notes.md".into(),
+                        session_id: Some("uuid-1".into()),
+                    },
+                    DocumentRef {
+                        path: "/tmp/p/plan.md".into(),
+                        session_id: None,
+                    },
+                ],
                 plugin: None,
                 plugin_config: BTreeMap::new(),
                 remote: None,
@@ -407,6 +437,7 @@ mod tests {
         // Claude tab omits the key; kimi tab records it.
         assert!(text.contains(r#"harness = "kimi""#));
         assert_eq!(text.matches("harness").count(), 1);
+        assert!(text.contains("[[project.document]]"));
 
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded, store);

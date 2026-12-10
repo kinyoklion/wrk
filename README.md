@@ -87,7 +87,10 @@ Linux-first, native rendering (via your terminal), built on
   local files on a remote tab (or press **`Alt+p`** and type their paths) to
   send them the other way: wrk copies them into the session and types their
   paths there into the pane, as a terminal types a dropped file's path. Needs
-  a plugin that supports it; see Session plugins below.
+  a plugin that supports it; see Session plugins below. **`Alt+j`** lists the
+  files you've received, newest first: `Enter` opens one with its app
+  (`xdg-open`, or `open` on macOS), `r` reveals it in the file manager, `v`
+  views a text file in wrk, `y` copies its path and `d` forgets it.
 - **Pull requests sessions open** — when a Claude session opens a pull
   request with `gh pr create`, wrk records it against that session (a
   `PostToolUse` hook; see Status hooks) and keeps it after the session ends.
@@ -187,7 +190,8 @@ Keyboard (`shortcuts` in `gui.toml`):
   conventions — ⌘T / ⌘W new and close session, ⇧⌘[ / ⇧⌘] previous and next,
   ⌘1–⌘9 a session, ⌘O open a document, ⌃⌘S the sidebar, ⌥⌘1/2/3 focus, ⌘C /
   ⌘V, ⌘= / ⌘- / ⌘0, ⌘, settings — and the rest are ⇧⌘ plus the TUI's letter
-  (`Alt+g` → ⇧⌘G pull requests, ⇧⌘E widgets, ⇧⌘U links, ⇧⌘P send files).
+  (`Alt+g` → ⇧⌘G pull requests, ⇧⌘J received files, ⇧⌘E widgets, ⇧⌘U links,
+  ⇧⌘P send files).
   Option belongs to the terminal: by default the left Option key sends Meta
   (readline's word motion, Claude Code's Option+Enter) and the right one types
   characters (é, ∫); `option_as_alt = "none" | "left" | "right" | "both"`.
@@ -316,7 +320,8 @@ Unix socket exported to the pane as `WRK_SOCK`, with `WRK_PROJECT` naming the
 project). Ask Claude to "preview the README" and it renders in a tab beside the
 conversation. Run the same command in a plain shell and it opens the `wrk-md`
 pager instead. Viewing a file that is already open in that project reloads its
-tab and shows it, rather than opening a second one.
+tab and shows it, rather than opening a second one. The sidebar lists the
+document under the session that opened it.
 
 ### Asking before acting
 
@@ -351,6 +356,7 @@ back in the status bar. Plugins speak the same socket protocol directly: a
 | `Alt+o` / `Alt+c` | open / clear the notification on the top row (fall through to the pane when there's none) |
 | `Alt+p` | send local files into the focused remote tab's or shell's session (a plugin's, with `put`) |
 | `Alt+g` | list the pull requests sessions opened (see [Pull requests](#pull-requests)) |
+| `Alt+j` | list the files sessions sent you: open, reveal in the file manager, or view one |
 
 **Shell-pane passthrough.** When toggled on, wrk forwards every key (including
 `Alt+…` and `Ctrl+Space`) directly to the shell pane's PTY — useful for nested
@@ -405,8 +411,11 @@ A markdown tab renders the file with the bundled `wrk-markdown` engine
 mermaid diagrams auto-themed to the terminal). When focused, scroll with `j`/`k`,
 `PgUp`/`PgDn`, `Space`, `g`/`G`, reload from disk with `r`, toggle a diagram's
 opaque background with `b`, and open an image in the fullscreen zoom/pan viewer
-by clicking it or pressing `Enter`. Markdown tabs are ephemeral — they aren't
-recorded in `projects.toml` and are dropped on unload.
+by clicking it or pressing `Enter`. Open markdown tabs are remembered in
+`projects.toml` (`[[project.document]]`), so they reopen with their project on
+the next launch; one stays until you close it (`Alt+w`) or its file is gone.
+A document a session opened (`wrk view`, or a file it sent) is listed in the
+sidebar under that session.
 
 Anywhere else the pane has focus, all keys (including `Tab`) pass through to
 the embedded PTY child.
@@ -568,6 +577,7 @@ open_notification        = "Alt+o"
 clear_notification       = "Alt+c"
 send_files               = "Alt+p"   # send local files to a remote session
 pull_requests            = "Alt+g"   # the pull requests sessions opened
+received_files           = "Alt+j"   # the files sessions sent you
 
 # Pull requests sessions open (see "Pull requests").
 [prs]

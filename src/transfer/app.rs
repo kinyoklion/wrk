@@ -4,8 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 use wrk_plugin::proto::{Offer, OfferedFile};
 
+use super::received::ReceivedFile;
 use super::{
     Outgoing, PaneRef, Pending, PendingDrop, PendingOffer, check_name, check_offer, human_size,
     project_dir, tilde, typed_paths,
@@ -13,6 +16,7 @@ use super::{
 use crate::ui::ModalState;
 use crate::ui::modal::SendFilesModal;
 use crate::ui::prompt::PromptModal;
+use crate::ui::received::{ReceivedListModal, ReceivedRow};
 use crate::{App, Focus, plugin, push_error};
 
 /// How many files a prompt lists before summing up the rest.
@@ -130,23 +134,44 @@ impl App {
         self.plugins.submit(&offer.plugin, job);
     }
 
-    /// An offer's files arrived (or didn't): say where, and open the ones the
-    /// offer asked to open.
+    /// An offer's files arrived (or didn't): say where, record them in the
+    /// received files list, and open the ones the offer asked to open (listed
+    /// under `session_id`'s tab, the session that sent them).
     pub(crate) fn finish_receive(
         &mut self,
         project: &str,
+        session_id: Option<String>,
         files: Vec<(OfferedFile, PathBuf, Result<()>)>,
     ) {
         let mut saved = Vec::new();
         let mut opened = 0;
+        let tab_name = session_id
+            .as_deref()
+            .and_then(|id| {
+                let open = self.sessions.get(project).and_then(|s| {
+                    s.claude_tabs()
+                        .find(|t| t.session_id.as_deref() == Some(id))
+                        .map(|t| t.name.clone())
+                });
+                open.or_else(|| self.project(project)?.session_names.get(id).cloned())
+            })
+            .unwrap_or_default();
         for (file, path, result) in files {
             if let Err(e) = result {
                 push_error(&mut self.error, format!("receiving {}: {e:#}", file.name));
                 continue;
             }
+            self.received.record(ReceivedFile {
+                path: path.clone(),
+                project: project.to_string(),
+                session_id: session_id.clone(),
+                tab_name: tab_name.clone(),
+                size: file.size,
+                received_at: crate::prs::now_secs(),
+            });
             if file.open && self.sessions.contains_key(project) {
                 if std::fs::read(&path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_ok()) {
-                    match self.add_markdown_tab(project, path.clone()) {
+                    match self.add_document(project, path.clone(), session_id.clone()) {
                         Ok(()) => opened += 1,
                         Err(e) => {
                             push_error(&mut self.error, format!("opening {}: {e:#}", file.name))
@@ -161,6 +186,15 @@ impl App {
             }
             saved.push(path);
         }
+        if !saved.is_empty()
+            && let Err(e) = self.received.save()
+        {
+            push_error(
+                &mut self.error,
+                format!("saving the received files list: {e:#}"),
+            );
+        }
+        self.refresh_received_list();
         let dir = project_dir(&self.settings.receive_dir(), project);
         self.info = match saved.as_slice() {
             [] => None,
@@ -455,6 +489,152 @@ fn file_lines(files: impl Iterator<Item = (String, u64, String)>) -> Vec<String>
     lines
 }
 
+impl App {
+    /// `Alt+j`: the list of files sessions sent here.
+    pub(crate) fn open_received_list(&mut self) {
+        self.modal = Some(ModalState::ReceivedFiles(ReceivedListModal::default()));
+        self.refresh_received_list();
+    }
+
+    /// Rebuild the open received files list from the store.
+    pub(crate) fn refresh_received_list(&mut self) {
+        if !matches!(self.modal, Some(ModalState::ReceivedFiles(_))) {
+            return;
+        }
+        let rows: Vec<ReceivedRow> = self
+            .received
+            .files
+            .iter()
+            .map(|file| ReceivedRow {
+                project: self.project_label(&file.project),
+                session: file.tab_name.clone(),
+                exists: file.path.exists(),
+                file: file.clone(),
+            })
+            .collect();
+        if let Some(ModalState::ReceivedFiles(m)) = self.modal.as_mut() {
+            m.set_rows(rows, crate::prs::now_secs());
+        }
+    }
+
+    /// A key in the open received files list.
+    pub(crate) fn received_list_key(&mut self, key: KeyEvent, body: Rect) {
+        let Some(ModalState::ReceivedFiles(m)) = self.modal.as_mut() else {
+            return;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if m.filtering {
+            match key.code {
+                KeyCode::Esc => {
+                    m.query.clear();
+                    m.filtering = false;
+                    m.clamp();
+                }
+                KeyCode::Enter => m.filtering = false,
+                KeyCode::Backspace => {
+                    m.query.pop();
+                    m.clamp();
+                }
+                KeyCode::Up => m.select_prev(),
+                KeyCode::Down => m.select_next(),
+                KeyCode::Char(c) if !ctrl => {
+                    m.query.push(c);
+                    m.selected = 0;
+                }
+                _ => {}
+            }
+            return;
+        }
+        let row = m.selected_row().cloned();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.modal = None,
+            KeyCode::Up | KeyCode::Char('k') => m.select_prev(),
+            KeyCode::Down | KeyCode::Char('j') => m.select_next(),
+            KeyCode::Char('p') if ctrl => m.select_prev(),
+            KeyCode::Char('n') if ctrl => m.select_next(),
+            KeyCode::Char('/') => m.filtering = true,
+            KeyCode::Enter | KeyCode::Char('o') => {
+                if let Some(row) = row.filter(|r| self.still_there(r)) {
+                    crate::open_url(&row.file.path.to_string_lossy());
+                    self.info = Some(format!("opening {}", tilde(&row.file.path)));
+                }
+            }
+            KeyCode::Char('r') => {
+                if let Some(row) = row.filter(|r| self.still_there(r)) {
+                    super::received::reveal(&row.file.path);
+                    self.info = Some(format!("revealing {}", tilde(&row.file.path)));
+                }
+            }
+            KeyCode::Char('v') => {
+                if let Some(row) = row.filter(|r| self.still_there(r)) {
+                    self.view_received(&row.file, body);
+                }
+            }
+            KeyCode::Char('y') => {
+                if let Some(row) = row {
+                    let path = row.file.path.to_string_lossy().into_owned();
+                    crate::copy_to_clipboard(&path);
+                    self.info = Some(format!("copied {path}"));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(row) = row {
+                    self.received.forget(&row.file.path);
+                    if let Err(e) = self.received.save() {
+                        push_error(
+                            &mut self.error,
+                            format!("saving the received files list: {e:#}"),
+                        );
+                    }
+                    self.info = Some(format!("forgot {}; the file stays", row.name()));
+                    self.refresh_received_list();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `row`'s file is still there; says so in the status bar if not.
+    fn still_there(&mut self, row: &ReceivedRow) -> bool {
+        if row.file.path.exists() {
+            return true;
+        }
+        self.info = Some(format!("{} is gone", tilde(&row.file.path)));
+        false
+    }
+
+    /// Open a received text file as a document in the project that sent it
+    /// (the shown one if that project is gone), under the tab that sent it.
+    fn view_received(&mut self, file: &ReceivedFile, body: Rect) {
+        if !std::fs::read(&file.path).is_ok_and(|b| std::str::from_utf8(&b).is_ok()) {
+            self.info = Some(format!(
+                "{} isn't text; Enter opens it with its app",
+                tilde(&file.path)
+            ));
+            return;
+        }
+        let (project, opened_by) = if self.project(&file.project).is_some() {
+            (file.project.clone(), file.session_id.clone())
+        } else if let Some(active) = self.active_project_name.clone() {
+            (active, None)
+        } else {
+            self.info = Some("open a project first".into());
+            return;
+        };
+        self.modal = None;
+        self.hide_widget();
+        self.open_project(&project, None, body);
+        if let Err(e) = self.add_document(&project, file.path.clone(), opened_by) {
+            push_error(
+                &mut self.error,
+                format!("opening {}: {e:#}", tilde(&file.path)),
+            );
+        }
+        self.focus = Focus::Claude;
+        self.refresh_sidebar();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +677,10 @@ mod tests {
             assert!(Instant::now() < deadline, "the plugin job never finished");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     /// Answer the prompt on screen.
@@ -562,10 +746,32 @@ mod tests {
             panic!("a.md should be open");
         };
         assert_eq!(tab.path, recv.join("a.md"));
+        // Listed under the tab whose session sent it.
+        let sender = session.claude_tabs().next().unwrap().session_id.clone();
+        assert!(sender.is_some());
+        assert_eq!(tab.opened_by, sender);
         assert_eq!(
             app.info.as_deref(),
             Some(format!("received 2 files in {}, opened 1", tilde(&recv)).as_str())
         );
+        // Both are in the received files list, newest first.
+        let received: Vec<_> = app.received.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(received, [recv.join("img/b.png"), recv.join("a.md")]);
+        assert_eq!(app.received.files[0].tab_name, "main");
+        assert_eq!(app.received.files[0].session_id, sender);
+        app.open_received_list();
+        let Some(ModalState::ReceivedFiles(m)) = &app.modal else {
+            panic!("expected the received files list");
+        };
+        assert_eq!(m.rows.len(), 2);
+        assert!(m.rows.iter().all(|r| r.exists));
+        assert_eq!(m.selected_row().unwrap().origin(), "p · main");
+        // `d` forgets one (the file stays); Esc closes the list.
+        app.received_list_key(key(KeyCode::Char('d')), crate::api::tests::BODY);
+        assert_eq!(app.received.files.len(), 1);
+        assert!(recv.join("img/b.png").exists());
+        app.received_list_key(key(KeyCode::Esc), crate::api::tests::BODY);
+        assert!(app.modal.is_none());
 
         // Offered again, it says it replaces the received copy.
         app.handle_request(offer(&[("a.md", 7, true)]), Reply::default());
