@@ -378,6 +378,7 @@ impl Workspace {
             return;
         }
         self.browsing = true;
+        cx.notify();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -473,6 +474,14 @@ impl Workspace {
                     );
                 }
                 body.push(note("Tab moves between fields.", theme.text_faint));
+                if self.browsing {
+                    // The panel floats on its own and can sit behind the
+                    // window, where another click on Browse… would seem dead.
+                    body.push(note(
+                        "A folder chooser is open; it may be behind this window.",
+                        theme.text_muted,
+                    ));
+                }
                 if let Some(e) = &m.error {
                     body.push(note(e.clone(), theme.ink.red));
                 }
