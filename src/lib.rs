@@ -4292,7 +4292,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     match app.modal.as_mut().unwrap() {
         ModalState::Add(m) => match key.code {
             KeyCode::Esc => {
-                consumed_modal = Some(());
+                if !m.cancel_create() {
+                    consumed_modal = Some(());
+                }
             }
             KeyCode::Tab => m.toggle_focus(),
             // ←/→ cycle the provider when its row is focused.
@@ -4316,11 +4318,12 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                 let path = expand_tilde(m.path_input.trim());
                 let name_input = m.name_input.trim().to_string();
                 let provider = m.selected_provider();
-                let result = (|| -> Result<()> {
-                    let abs = path.canonicalize()?;
-                    if !abs.is_dir() {
-                        return Err(anyhow::anyhow!("{} is not a directory", abs.display()));
-                    }
+                let result = (|| -> Result<bool> {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    // A missing directory is confirmed first (`create_dir`).
+                    let Some(abs) = m.resolve_dir(&path, &cwd)? else {
+                        return Ok(false);
+                    };
                     let name = if name_input.is_empty() {
                         abs.file_name()
                             .and_then(|s| s.to_str())
@@ -4343,14 +4346,15 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
                         remote: None,
                     })?;
                     store::save(&store)?;
-                    Ok(())
+                    Ok(true)
                 })();
                 match result {
-                    Ok(()) => {
+                    Ok(true) => {
                         consumed_modal = Some(());
                         app.reload_store()?;
                     }
-                    Err(e) => m.error = Some(e.to_string()),
+                    Ok(false) => {}
+                    Err(e) => m.error = Some(format!("{e:#}")),
                 }
             }
             _ => {}

@@ -378,7 +378,7 @@ by default; tmux needs `set -g set-clipboard on`).
 |---|---|
 | `↑` / `↓` (or `j` / `k`) | move selection |
 | `Enter` (or double-click) | open the selected project, or the selected session (opening its project if needed) |
-| `+` | add a project (modal) |
+| `+` | add a project (modal; a directory that doesn't exist yet is created after you confirm with a second `Enter`) |
 | `d` | delete the selected (or selected session's) project (modal). On a project a plugin lists, or one of its tabs, the plugin's own form says what removing it means |
 | `u` | unload the selected (or selected session's) project — kill its claude + shell, free the session (modal) |
 | `/` | fuzzy filter over projects **and** sessions — a query matches `"<project> <session>"`, so `wrk issues` narrows to one session; `↑`/`↓` move, `Enter` opens, `Esc` clears |
