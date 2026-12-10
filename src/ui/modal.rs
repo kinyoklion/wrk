@@ -236,6 +236,21 @@ impl AddProjectModal {
         }
     }
 
+    /// Fill the directory field with `dir`, picked in a graphical chooser
+    /// (the desktop window's Browse button). A path under `home` is shown
+    /// as `~/…`, which Enter expands back. Like typing, it withdraws a
+    /// pending create confirmation and clears the last error.
+    pub fn choose_dir(&mut self, dir: &Path, home: Option<&Path>) {
+        let shown = match home.and_then(|h| dir.strip_prefix(h).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => dir.display().to_string(),
+        };
+        self.path_input.set(shown);
+        self.create_dir = None;
+        self.error = None;
+    }
+
     /// The project directory for `path` (tilde already expanded; a relative
     /// path is taken from `cwd`), on Enter. An existing directory resolves at
     /// once. A missing one is asked about first: the first Enter records it in
@@ -975,6 +990,30 @@ pub(crate) fn centered_rect(width_pct: u16, height_pct: u16, area: Rect) -> Rect
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_directory_fills_the_path_field() {
+        let home = Path::new("/home/me");
+        let mut m = AddProjectModal {
+            create_dir: Some(PathBuf::from("/tmp/missing")),
+            error: Some("old".into()),
+            ..AddProjectModal::default()
+        };
+        m.choose_dir(Path::new("/home/me/src/wrk"), Some(home));
+        assert_eq!(&*m.path_input, "~/src/wrk");
+        // The cursor lands at the end, ready to type on.
+        assert_eq!(m.path_input.cursor(), "~/src/wrk".len());
+        assert_eq!(m.create_dir, None);
+        assert_eq!(m.error, None);
+        m.choose_dir(home, Some(home));
+        assert_eq!(&*m.path_input, "~");
+        // Outside home (or with none known) the path is shown whole; a
+        // sibling that merely shares the prefix isn't under home.
+        m.choose_dir(Path::new("/home/meow/x"), Some(home));
+        assert_eq!(&*m.path_input, "/home/meow/x");
+        m.choose_dir(Path::new("/srv/x"), None);
+        assert_eq!(&*m.path_input, "/srv/x");
+    }
 
     #[test]
     fn an_existing_directory_resolves_at_once() {

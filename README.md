@@ -212,7 +212,9 @@ settings, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` terminal text size, `Shift+PgUp` /
 panel (header and status bar, sidebar, agent terminals, shell, documents,
 dialogs) how transparent and how frosted it is. On Linux the blur behind a
 see-through panel is your compositor's (KDE, Hyprland, SwayFX); frost is drawn
-by wrk and keeps text legible where there is none. `wrk-gui <subcommand>` is the wrk CLI,
+by wrk and keeps text legible where there is none. In the add-project dialog,
+**Browse…** picks the directory in the system's folder chooser (the native one
+on macOS; on Linux the xdg-desktop-portal's). `wrk-gui <subcommand>` is the wrk CLI,
 so hooks installed from either work with both. Design notes: `docs/gui.md`.
 
 ## Standalone markdown viewer (`wrk-md`)

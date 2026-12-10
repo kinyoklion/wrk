@@ -315,7 +315,7 @@ frost = 0.2
 | shell passthrough (F12) | core flag, shown in the status bar |
 | markdown tabs, reload, images, Mermaid, diagram background toggle | native typesetting |
 | image viewer | native overlay |
-| add, remove and unload projects, confirm dialogs, quit confirmation | dialogs |
+| add, remove and unload projects, confirm dialogs, quit confirmation | dialogs; the add dialog's **Browse…** opens the platform folder chooser (macOS open panel, Linux desktop portal) |
 | session plugins: attach, shells, listed projects, create/remove/close forms | core, plus dialogs for forms |
 | context menus (sidebar `m` / right-click), plugin actions | popover at the pointer, on every surface |
 | file transfers (receive offers, send by drop or `Alt+p`) | core prompts, plus window drag and drop |
