@@ -205,6 +205,7 @@ impl AddProjectModal {
 
     /// Cycle the provider selection by `delta` (±1), wrapping.
     pub fn cycle_provider(&mut self, delta: isize) {
+        self.create_dir = None;
         let n = self.providers.len() as isize;
         if n == 0 {
             return;
