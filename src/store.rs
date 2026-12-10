@@ -166,9 +166,33 @@ impl ProjectStore {
 }
 
 pub fn config_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("projects.toml"))
+}
+
+/// wrk's config directory, which holds `projects.toml`, `settings.toml` and
+/// the window's `gui.toml`: `$XDG_CONFIG_HOME/wrk`, else `~/.config/wrk`.
+///
+/// On macOS that is deliberate: the platform default would be
+/// `~/Library/Application Support/wrk`, but wrk is a developer tool whose
+/// config is hand-edited and synced with dotfiles, and the docs name
+/// `~/.config/wrk` everywhere.
+pub fn config_dir() -> Result<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Ok(xdg_dir("XDG_CONFIG_HOME", ".config"));
+    }
     let dirs = ProjectDirs::from("", "", "wrk")
         .ok_or_else(|| anyhow!("could not determine config directory"))?;
-    Ok(dirs.config_dir().join("projects.toml"))
+    Ok(dirs.config_dir().to_path_buf())
+}
+
+/// `$<var>/wrk` when `var` holds an absolute path (as the XDG spec requires),
+/// else `~/<fallback>/wrk`.
+pub fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| crate::remote::home_dir().join(fallback))
+        .join("wrk")
 }
 
 pub fn load() -> Result<ProjectStore> {

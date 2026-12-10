@@ -21,12 +21,17 @@ use crate::workspace::{HEADER_HEIGHT, STATUS_HEIGHT, Workspace};
 
 const RESIZE_BORDER: f32 = 6.0;
 
+/// The header's left inset on macOS: the three traffic lights (placed by
+/// `TRAFFIC_LIGHTS` in main.rs) and the gap after them.
+pub const TRAFFIC_LIGHTS_WIDTH: f32 = 80.0;
+
 impl Workspace {
     pub fn render_header(
         &self,
         theme: &Theme,
         decorations: Decorations,
         maximized: bool,
+        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let client_side = matches!(decorations, Decorations::Client { .. });
@@ -50,8 +55,11 @@ impl Workspace {
             .items_center()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
-            .pl(px(if cfg!(target_os = "macos") {
-                78.0
+            // On macOS the traffic lights sit in the header (a transparent
+            // title bar, see main.rs); leave them room, with Apple's spacing
+            // before the first control. Full screen hides them.
+            .pl(px(if cfg!(target_os = "macos") && !fullscreen {
+                TRAFFIC_LIGHTS_WIDTH
             } else {
                 14.0
             }))
@@ -60,6 +68,20 @@ impl Workspace {
             .bg(theme.panel(Panel::Chrome))
             .border_b_1()
             .border_color(theme.edge)
+            .when(cfg!(target_os = "macos"), |header| {
+                // The whole header moves the window, not only the native
+                // title bar's top 28 pt, and a double-click does what System
+                // Settings says (zoom, minimize or nothing). Buttons stop
+                // their own mouse-downs, so they still click.
+                header.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                    if event.click_count == 2 {
+                        window.titlebar_double_click();
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        crate::macos::start_window_drag(window);
+                    }
+                })
+            })
             .when(client_side, |header| {
                 header.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                     match resize_edge(event.position, window.viewport_size()) {
@@ -663,6 +685,31 @@ pub fn resize_edge(position: Point<Pixels>, size: Size<Pixels>) -> Option<Resize
 }
 
 /// Shows resize cursors along the window edges when we draw our own frame.
+/// Width of a divider's grab area, centred on its 1 px line.
+pub const HANDLE_WIDTH: f32 = 8.0;
+
+/// A column-resize handle: a 1 px line in a [`HANDLE_WIDTH`] grab area. The
+/// caller places it (`.left(..)` at the boundary) as the **last** child of the
+/// `relative` row it divides, so it is drawn, and hit-tested, above the panes
+/// on both sides; a dialog or menu drawn after the row stays above it.
+pub fn resize_handle(id: &'static str, dragging: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(HANDLE_WIDTH))
+        .ml(px(-HANDLE_WIDTH / 2.0))
+        .flex()
+        .justify_center()
+        .cursor_col_resize()
+        .child(div().w(px(1.0)).h_full().bg(if dragging {
+            theme.edge_focus
+        } else {
+            theme.edge
+        }))
+}
+
 pub fn resize_handles() -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -692,4 +739,42 @@ pub fn bounds_probe(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement 
         .top_0()
         .left_0()
         .size_full()
+}
+
+/// A small label shown while the pointer rests on a control, saying what it
+/// does: `.tooltip(tooltip("Add project", theme))`.
+pub fn tooltip(
+    text: &'static str,
+    theme: &Theme,
+) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let tip = Tip {
+        text,
+        bg: theme.panel_solid(Panel::Dialogs),
+        fg: theme.text,
+        edge: theme.popover_edge,
+    };
+    move |_, cx| cx.new(|_| tip.clone()).into()
+}
+
+#[derive(Clone)]
+struct Tip {
+    text: &'static str,
+    bg: Hsla,
+    fg: Hsla,
+    edge: Hsla,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(self.edge)
+            .bg(self.bg)
+            .text_size(px(12.0))
+            .text_color(self.fg)
+            .child(self.text)
+    }
 }

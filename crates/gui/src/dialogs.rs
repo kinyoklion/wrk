@@ -6,6 +6,7 @@
 //! state a key would (the selected row, the focused field) or press the key
 //! the TUI's legend names (`y`, `n`, Enter, Esc).
 
+use crate::scroll::EvenScroll;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,6 +24,8 @@ use wrk_plugin::proto::{FieldKind, PrState};
 use crate::chrome::{
     keycap, popover_shadow, primary_button, segmented, slider, text_button, urgency_ink,
 };
+use crate::config::{OptionAsAlt, Shortcuts};
+use crate::scroll::Source;
 use crate::sidebar::caret;
 use crate::theme::{Appearance, Glass, Panel, Preset, Theme};
 use crate::workspace::{HEADER_HEIGHT, Workspace};
@@ -103,7 +106,7 @@ fn dialog(
                         .px(px(18.0))
                         .pb(px(14.0))
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .even_scroll_y("modal-body")
                         .children(body),
                 )
                 .when_some(footer, |card, footer| {
@@ -946,6 +949,9 @@ impl Workspace {
             .size_full()
             .flex()
             .justify_center()
+            // The card keeps its own height; a stretched flex child would
+            // run to the bottom of the window.
+            .items_start()
             .pt(px(HEADER_HEIGHT + 40.0))
             .child(div().absolute().top_0().left_0().size_full().bg(theme.scrim))
             .child(
@@ -995,22 +1001,23 @@ impl Workspace {
     }
 
     pub fn render_settings(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let shortcuts: [(&str, &str); 14] = [
-            ("Alt 1 / 2 / 3", "Sidebar / agent / shell"),
-            ("Alt n / Alt w", "New tab / close tab"),
-            ("Alt < / Alt >", "Previous / next tab"),
-            ("Alt t", "Split or tabs"),
-            ("Alt 0", "Hide the sidebar"),
-            ("Alt m", "Open a document"),
-            ("Alt g", "Pull requests"),
-            ("Alt u", "Links in the pane"),
-            ("Alt p", "Send files"),
-            ("Alt e", "Widgets"),
-            ("F12", "Shell passthrough"),
-            ("Ctrl ⇧ C / V", "Copy / paste"),
-            ("Ctrl = / − / 0", "Terminal text size"),
-            ("Ctrl ,", "These settings"),
-        ];
+        // The keyboard list, from the same table as the menus: a core action
+        // shows the keymap's label (so `[keys.global]` overrides appear in
+        // the standard scheme), a window command its scheme's keys.
+        let scheme = self.config.shortcuts;
+        let shortcuts: Vec<(String, &str)> = crate::shortcuts::KEY_LIST
+            .iter()
+            .filter_map(|(what, commands)| {
+                let labels: Vec<String> = commands
+                    .iter()
+                    .filter_map(|c| match c.global() {
+                        Some(action) => Some(self.app.keymap.display(action)),
+                        None => c.label(scheme),
+                    })
+                    .collect();
+                (!labels.is_empty()).then(|| (crate::shortcuts::compact_labels(&labels), *what))
+            })
+            .collect();
         let preset = self.config.preset();
 
         let panels = Panel::ALL.map(|panel| {
@@ -1128,7 +1135,7 @@ impl Workspace {
                     .right(px(10.0))
                     .w(px(340.0))
                     .max_h(relative(0.9))
-                    .overflow_y_scroll()
+                    .even_scroll_y("settings")
                     .p(px(16.0))
                     .rounded(px(14.0))
                     .bg(theme.panel_solid(Panel::Dialogs))
@@ -1179,8 +1186,26 @@ impl Workspace {
                                 },
                             ))
                             .children(panels)
+                            .when(cfg!(target_os = "macos"), |glass| {
+                                glass.child(labelled_slider(
+                                    "Blur",
+                                    "blur",
+                                    self.config.blur,
+                                    theme,
+                                    cx,
+                                    |this, v, cx| {
+                                        this.config.blur = v;
+                                        this.save_config();
+                                        cx.notify();
+                                    },
+                                ))
+                            })
                             .child(note(
-                                "The blur behind see-through panels comes from your desktop (KDE, or SwayFX and Hyprland's blur settings). Frost is drawn by wrk on top of it, and keeps text legible where there is no blur.",
+                                if cfg!(target_os = "macos") {
+                                    "Blur softens the desktop behind every see-through panel. Frost is each panel's own milkiness on top of it, and keeps text legible."
+                                } else {
+                                    "The blur behind see-through panels comes from your desktop (KDE, or SwayFX and Hyprland's blur settings). Frost is drawn by wrk on top of it, and keeps text legible where there is no blur."
+                                },
                                 theme.text_muted,
                             ))
                             .into_any_element(),
@@ -1224,6 +1249,21 @@ impl Workspace {
                             )
                             .into_any_element(),
                     ))
+                    .child(section(
+                        "Scrolling",
+                        theme,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(self.scroll_speed_row(Source::Wheel, theme, cx))
+                            .child(self.scroll_speed_row(Source::Trackpad, theme, cx))
+                            .child(note(
+                                "Wheel: at 1× a notch scrolls three lines, on any platform and over Screen Sharing. Trackpad: at 1× the content follows your fingers, as in other apps. Saved as wheel_scroll and trackpad_scroll in gui.toml.",
+                                theme.text_faint,
+                            ))
+                            .into_any_element(),
+                    ))
                     .child(div().h(px(1.0)).bg(theme.popover_edge))
                     .child(section(
                         "Keyboard",
@@ -1232,24 +1272,103 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .children(shortcuts.iter().map(|(keys, action)| {
+                            .child(segmented(
+                                "shortcuts",
+                                &Shortcuts::ALL.map(|s| (s, s.label())),
+                                scheme,
+                                theme,
+                                cx,
+                                |this, scheme, cx| {
+                                    this.config.shortcuts = scheme;
+                                    this.save_config();
+                                    this.apply_shortcuts(cx);
+                                    cx.notify();
+                                },
+                            ))
+                            .when(scheme == Shortcuts::Mac && cfg!(target_os = "macos"), |list| {
+                                list.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.0))
+                                        .mt(px(4.0))
+                                        .text_size(px(12.5))
+                                        .text_color(theme.text_muted)
+                                        .child("Option key sends Meta to the terminal")
+                                        .child(segmented(
+                                            "option-as-alt",
+                                            &OptionAsAlt::ALL.map(|o| (o, o.label())),
+                                            self.config.option_as_alt,
+                                            theme,
+                                            cx,
+                                            |this, option, cx| {
+                                                this.config.option_as_alt = option;
+                                                this.save_config();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                            })
+                            .child(div().h(px(4.0)))
+                            .children(shortcuts.into_iter().map(|(keys, action)| {
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
                                     .gap(px(12.0))
                                     .text_size(px(12.5))
-                                    .child(div().w(px(112.0)).flex_shrink_0().child(keycap(*keys, theme)))
-                                    .child(div().text_color(theme.text_muted).child(*action))
+                                    .child(div().w(px(112.0)).flex_shrink_0().child(keycap(keys, theme)))
+                                    .child(div().text_color(theme.text_muted).child(action))
                             }))
                             .child(note(
-                                "Every wrk shortcut works here, including ones you set under [keys.global] in settings.toml. Window settings live in gui.toml beside it.",
+                                match scheme {
+                                    Shortcuts::Mac => "Every command is also in the menu bar. Left Option sends Meta to the terminal (word motion, Option+Enter) unless you choose otherwise; ⌘ never reaches it. Window settings live in gui.toml beside settings.toml.",
+                                    Shortcuts::Standard => "Every wrk shortcut works here, including ones you set under [keys.global] in settings.toml. Window settings live in gui.toml beside it.",
+                                },
                                 theme.text_faint,
                             ))
                             .into_any_element(),
                     )),
             )
     }
+}
+
+/// A settings row: a label, then a 0–1 slider, then its percentage.
+fn labelled_slider(
+    label: &'static str,
+    key: &'static str,
+    value: f32,
+    theme: &Theme,
+    cx: &mut Context<Workspace>,
+    on_change: impl Fn(&mut Workspace, f32, &mut Context<Workspace>) + Clone + 'static,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w(px(76.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .child(label),
+        )
+        .child(slider(
+            key.into(),
+            value,
+            theme,
+            slider_probe(key),
+            cx,
+            on_change,
+        ))
+        .child(
+            div()
+                .w(px(36.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_faint)
+                .child(format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0)),
+        )
 }
 
 fn section(title: &'static str, theme: &Theme, body: AnyElement) -> impl IntoElement {
@@ -1264,6 +1383,58 @@ fn section(title: &'static str, theme: &Theme, body: AnyElement) -> impl IntoEle
                 .child(title),
         )
         .child(body)
+}
+
+/// `1.25` as "1.25", `2.0` as "2".
+impl Workspace {
+    /// A Scrolling row: the source's name, then Slower, its speed, Faster.
+    fn scroll_speed_row(
+        &self,
+        source: Source,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let speeds = self.config.scroll_speeds();
+        let (label, speed, slower, faster) = match source {
+            Source::Wheel => ("Wheel", speeds.wheel, "wheel-slower", "wheel-faster"),
+            Source::Trackpad => (
+                "Trackpad",
+                speeds.trackpad,
+                "trackpad-slower",
+                "trackpad-faster",
+            ),
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().w(px(72.0)).child(label))
+            .child(text_button(slower, "Slower", theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.step_scroll_speed(source, false);
+                    cx.notify();
+                },
+            )))
+            .child(
+                div()
+                    .min_w(px(48.0))
+                    .flex()
+                    .justify_center()
+                    .child(format!("{}×", trim_number(speed))),
+            )
+            .child(text_button(faster, "Faster", theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.step_scroll_speed(source, true);
+                    cx.notify();
+                },
+            )))
+    }
+}
+
+fn trim_number(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn capitalize(s: &str) -> String {

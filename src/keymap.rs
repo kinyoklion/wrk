@@ -129,6 +129,9 @@ pub struct KeyMap {
     by_key: HashMap<KeyEvent, GlobalAction>,
     /// Reverse map, used by [`Self::display`] to format hints.
     by_action: HashMap<GlobalAction, KeyEvent>,
+    /// Hint labels a frontend set for actions it handles itself
+    /// ([`Self::hand_over`], [`Self::relabel`]); they win over `by_action`.
+    labels: HashMap<GlobalAction, String>,
 }
 
 impl KeyMap {
@@ -169,7 +172,14 @@ impl KeyMap {
             by_action.insert(action, resolved);
         }
 
-        (Self { by_key, by_action }, warnings)
+        (
+            Self {
+                by_key,
+                by_action,
+                labels: HashMap::new(),
+            },
+            warnings,
+        )
     }
 
     /// Look up the action bound to `key`, normalizing kind/state first so the
@@ -184,10 +194,34 @@ impl KeyMap {
     /// `"Alt+q"`). Returns `"?"` if the action somehow has no binding —
     /// shouldn't happen for any action in [`GlobalAction::ALL`].
     pub fn display(&self, action: GlobalAction) -> String {
+        if let Some(label) = self.labels.get(&action) {
+            return label.clone();
+        }
         self.by_action
             .get(&action)
             .map(display_key)
             .unwrap_or_else(|| "?".to_string())
+    }
+
+    /// Unbind `action`: a frontend runs it from its own shortcut (the macOS
+    /// window's ⌘ menu keys), so its key here should reach the focused pane
+    /// instead. `label` is what hints show for it from now on.
+    pub fn hand_over(&mut self, action: GlobalAction, label: impl Into<String>) {
+        if let Some(key) = self.by_action.remove(&action) {
+            self.by_key.remove(&key);
+        }
+        self.labels.insert(action, label.into());
+    }
+
+    /// Keep `action`'s binding but show it as `label` in hints (`⌃Space`
+    /// for `Ctrl+Space` on a Mac).
+    pub fn relabel(&mut self, action: GlobalAction, label: impl Into<String>) {
+        self.labels.insert(action, label.into());
+    }
+
+    /// The key bound to `action`, if it is still bound here.
+    pub fn binding(&self, action: GlobalAction) -> Option<KeyEvent> {
+        self.by_action.get(&action).copied()
     }
 }
 
@@ -345,6 +379,28 @@ fn action_name(a: GlobalAction) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hand_over_unbinds_and_relabels() {
+        struct Empty;
+        impl GlobalKeysSource for Empty {
+            fn get(&self, _: GlobalAction) -> Option<&str> {
+                None
+            }
+        }
+        let (mut km, _) = KeyMap::build(&Empty);
+        let alt_n = parse_key("Alt+n").unwrap();
+        assert_eq!(km.lookup(&alt_n), Some(GlobalAction::NewClaudeTab));
+        km.hand_over(GlobalAction::NewClaudeTab, "⌘T");
+        assert_eq!(km.lookup(&alt_n), None, "the key now reaches the pane");
+        assert_eq!(km.display(GlobalAction::NewClaudeTab), "⌘T");
+        assert_eq!(km.binding(GlobalAction::NewClaudeTab), None);
+
+        km.relabel(GlobalAction::LeaderFocusProjects, "⌃Space");
+        let leader = parse_key("Ctrl+Space").unwrap();
+        assert_eq!(km.lookup(&leader), Some(GlobalAction::LeaderFocusProjects));
+        assert_eq!(km.display(GlobalAction::LeaderFocusProjects), "⌃Space");
+    }
 
     #[test]
     fn defaults_all_parse() {

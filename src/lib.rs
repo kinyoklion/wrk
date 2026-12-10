@@ -1151,15 +1151,33 @@ impl App {
     /// running) and, for a session row, that tab.
     fn open_selected(&mut self, body: Rect) {
         let Some((name, tab)) = self.sidebar.selected_target() else {
-            // A plugin group's heading: what it offers is creating something.
-            if let Some(group) = self.sidebar.selected_group().map(str::to_string)
-                && group != SidebarGroup::LOCAL
-            {
-                self.open_plugin_form(&group, None);
+            // A group's heading: what it offers is creating something — a
+            // plugin's form, or adding a local project.
+            if self.sidebar.selected_group().is_some() {
+                self.add_in_selected_group();
             }
             return;
         };
         self.open_project(&name, tab, body);
+    }
+
+    /// `+` in the sidebar: in a plugin's group, create with its form (from the
+    /// selected project); otherwise add a local project.
+    fn add_in_selected_group(&mut self) {
+        match self.sidebar.selected_group().map(str::to_string) {
+            Some(group) if group != SidebarGroup::LOCAL => {
+                let context = self.sidebar.selected_project().map(str::to_string);
+                self.open_plugin_form(&group, context);
+            }
+            _ => self.open_add_project(),
+        }
+    }
+
+    /// Open the add-project dialog.
+    fn open_add_project(&mut self) {
+        self.modal = Some(ModalState::Add(AddProjectModal::new(
+            self.settings.plugin_names(),
+        )));
     }
 
     /// Open project `name` (spawning whatever isn't running) and, when `tab` is
@@ -3053,9 +3071,15 @@ fn copy_to_clipboard(text: &str) {
     }
 }
 
-/// Open `url` in the desktop's browser (`xdg-open`), as the link picker does.
+/// Open `url` in the desktop's browser (`open` on macOS, else `xdg-open`),
+/// as the link picker does.
 fn open_url(url: &str) {
-    let _ = std::process::Command::new("xdg-open")
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener)
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -3854,6 +3878,11 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         GlobalAction::OpenLinkPicker => {
             return open_link_picker(app);
         }
+        // The TUI's key handler leaves select mode itself; a frontend's own
+        // shortcut (a menu item) arrives here while it is on.
+        GlobalAction::EnterSelectMode if app.select_mode => {
+            exit_select_mode(app);
+        }
         GlobalAction::EnterSelectMode => {
             enter_select_mode(app);
         }
@@ -3996,8 +4025,10 @@ fn handle_paste(app: &mut App, content: String, body: Rect) {
     }
 
     if app.focus == Focus::Projects {
-        if let Some(filter) = app.sidebar.filter.as_mut() {
-            filter.push_str(&payload);
+        if app.sidebar.filter_editing() {
+            // One line: the query has no newlines.
+            let line = payload.replace(['\r', '\n'], " ");
+            app.sidebar.filter_insert(&line);
             app.refresh_sidebar();
         }
         return;
@@ -4096,7 +4127,7 @@ struct FormSubmission {
 }
 
 fn handle_projects_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
-    if app.sidebar.filter.is_some() {
+    if app.sidebar.filter_editing() {
         return handle_filter_key(app, key, body);
     }
     match key.code {
@@ -4106,18 +4137,12 @@ fn handle_projects_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         KeyCode::Enter => {
             app.open_selected(body);
         }
-        KeyCode::Char('+') => match app.sidebar.selected_group().map(str::to_string) {
-            // In a plugin's group: create with its form, from the selected project.
-            Some(group) if group != SidebarGroup::LOCAL => {
-                let context = app.sidebar.selected_project().map(str::to_string);
-                app.open_plugin_form(&group, context);
-            }
-            _ => {
-                app.modal = Some(ModalState::Add(AddProjectModal::new(
-                    app.settings.plugin_names(),
-                )));
-            }
-        },
+        KeyCode::Char('+') => app.add_in_selected_group(),
+        // A parked filter (see `ProjectSidebar::filter_parked`) clears.
+        KeyCode::Esc if app.sidebar.filter.is_some() => {
+            app.sidebar.stop_filter();
+            app.refresh_sidebar();
+        }
         KeyCode::Char('d') => app.remove_selected(),
         // The selected row's context menu, beside it.
         KeyCode::Char('m') => {
@@ -4141,7 +4166,7 @@ fn handle_projects_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }
         }
         KeyCode::Char('/') => {
-            app.sidebar.filter = Some(String::new());
+            app.sidebar.start_filter();
             app.refresh_sidebar();
         }
         KeyCode::Char('r') => {
@@ -4154,28 +4179,63 @@ fn handle_projects_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
 }
 
 fn handle_filter_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
-    let filter = app.sidebar.filter.as_mut().expect("filter active");
+    let mods = key.modifiers;
+    // Ctrl, or Cmd/Super on a Mac keyboard in the desktop window.
+    let command = mods.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+    let sidebar = &mut app.sidebar;
+    let selected = std::mem::take(&mut sidebar.filter_selected);
+    let filter = sidebar.filter.as_mut().expect("filter active");
     match key.code {
         KeyCode::Esc => {
-            app.sidebar.filter = None;
+            sidebar.stop_filter();
             app.refresh_sidebar();
         }
         KeyCode::Enter => {
             app.open_selected(body);
-            app.sidebar.filter = None;
+            app.sidebar.stop_filter();
+            app.refresh_sidebar();
+        }
+        KeyCode::Char('a') if command => sidebar.filter_selected = !filter.is_empty(),
+        // Cmd+Backspace and Ctrl+U clear the line.
+        KeyCode::Backspace if mods.contains(KeyModifiers::SUPER) => {
+            filter.clear();
+            app.refresh_sidebar();
+        }
+        KeyCode::Char('u') if mods.contains(KeyModifiers::CONTROL) => {
+            filter.clear();
+            app.refresh_sidebar();
+        }
+        // Ctrl/Alt+Backspace and Ctrl+W delete a word.
+        KeyCode::Backspace if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            delete_word(filter, selected);
+            app.refresh_sidebar();
+        }
+        KeyCode::Char('w') if mods.contains(KeyModifiers::CONTROL) => {
+            delete_word(filter, selected);
             app.refresh_sidebar();
         }
         KeyCode::Backspace => {
-            filter.pop();
+            if selected {
+                filter.clear();
+            } else {
+                filter.pop();
+            }
             app.refresh_sidebar();
         }
-        KeyCode::Char(c) => {
+        // Other shortcuts never type their letter into the query.
+        KeyCode::Char(c)
+            if !mods
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+        {
+            if selected {
+                filter.clear();
+            }
             filter.push(c);
             app.refresh_sidebar();
         }
         KeyCode::Down => app.sidebar.select_next(),
         KeyCode::Up => app.sidebar.select_prev(),
-        _ => {}
+        _ => sidebar.filter_selected = selected,
     }
     Ok(())
 }
@@ -4187,6 +4247,20 @@ fn menu_target_for_row(row: &ui::projects::SidebarRow) -> menu::MenuTarget {
         RowKey::Project(key) => menu::MenuTarget::Project(key),
         RowKey::Session(key, tab) => menu::MenuTarget::Session(key, tab),
     }
+}
+
+/// Delete the word before the end of `query` (and the spaces after it), or
+/// all of it when it is selected.
+fn delete_word(query: &mut String, selected: bool) {
+    if selected {
+        query.clear();
+        return;
+    }
+    let trimmed = query.trim_end().len();
+    let start = query[..trimmed]
+        .rfind(char::is_whitespace)
+        .map_or(0, |i| i + 1);
+    query.truncate(start);
 }
 
 fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
@@ -4447,7 +4521,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         // Take the modal and dispatch on its terminal state. Most modals are
         // already finalized by the time we get here — they only need the
         // top-level state cleared. ClaudeTabPicker and UrlPicker carry a
-        // post-confirm side effect (spawn a tab, spawn xdg-open).
+        // post-confirm side effect (spawn a tab, open a URL).
         match app.modal.take() {
             Some(ModalState::ClaudeTabPicker(m)) if m.confirmed => {
                 let session_id = m.selected_session_id().map(|s| s.to_owned());
@@ -5192,12 +5266,7 @@ fn try_open_url(app: &App, layout: &LayoutRects, pos_x: u16, pos_y: u16) -> bool
     let col = (pos_x - inner.x) as usize;
     let row = (pos_y - inner.y) as usize;
     if let Some(url) = pane.url_at(col, row) {
-        let _ = std::process::Command::new("xdg-open")
-            .arg(&url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        open_url(&url);
         return true;
     }
     false
@@ -6526,6 +6595,103 @@ mod tests {
             app.sidebar.selected_row().map(SidebarRow::key),
             Some(RowKey::Project("q".into()))
         );
+    }
+
+    fn projects_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+        app.focus = Focus::Projects;
+        handle_projects_key(app, KeyEvent::new(code, mods), Rect::new(0, 0, 80, 24)).unwrap();
+    }
+
+    fn type_filter(app: &mut App, text: &str) {
+        for c in text.chars() {
+            projects_key(app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+    }
+
+    #[test]
+    fn plus_in_the_local_group_opens_add_project() {
+        let mut app = empty_app();
+        projects_key(&mut app, KeyCode::Char('+'), KeyModifiers::NONE);
+        assert!(matches!(app.modal, Some(ModalState::Add(_))));
+        // The GUI's buttons and menu go straight there too.
+        let mut app = empty_app();
+        crate::frontend::add_project(&mut app);
+        assert!(matches!(app.modal, Some(ModalState::Add(_))));
+    }
+
+    #[test]
+    fn filter_shortcuts_never_type_their_letter() {
+        let mut app = empty_app();
+        projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        type_filter(&mut app, "foo bar");
+        for mods in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SUPER,
+        ] {
+            projects_key(&mut app, KeyCode::Char('x'), mods);
+        }
+        assert_eq!(app.sidebar.filter.as_deref(), Some("foo bar"));
+
+        // Ctrl+W / Alt+Backspace delete a word; Ctrl+U clears.
+        projects_key(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(app.sidebar.filter.as_deref(), Some("foo "));
+        projects_key(&mut app, KeyCode::Backspace, KeyModifiers::ALT);
+        assert_eq!(app.sidebar.filter.as_deref(), Some(""));
+        type_filter(&mut app, "baz");
+        projects_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(app.sidebar.filter.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn select_all_in_the_filter_is_replaced_by_what_comes_next() {
+        for mods in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
+            let mut app = empty_app();
+            projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+            type_filter(&mut app, "old");
+            projects_key(&mut app, KeyCode::Char('a'), mods);
+            assert!(app.sidebar.filter_selected);
+            type_filter(&mut app, "n");
+            assert_eq!(app.sidebar.filter.as_deref(), Some("n"));
+            assert!(!app.sidebar.filter_selected);
+
+            // Backspace clears a selected query, a paste replaces it.
+            projects_key(&mut app, KeyCode::Char('a'), mods);
+            projects_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+            assert_eq!(app.sidebar.filter.as_deref(), Some(""));
+            type_filter(&mut app, "abc");
+            projects_key(&mut app, KeyCode::Char('a'), mods);
+            crate::handle_paste(&mut app, "pasted\n".into(), Rect::new(0, 0, 80, 24));
+            assert_eq!(app.sidebar.filter.as_deref(), Some("pasted "));
+        }
+    }
+
+    #[test]
+    fn a_parked_filter_stays_applied_and_hands_keys_back_to_the_list() {
+        let mut app = empty_app();
+        projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        type_filter(&mut app, "zz");
+        app.sidebar.leave_filter();
+        assert!(!app.sidebar.filter_editing());
+        assert_eq!(app.sidebar.filter.as_deref(), Some("zz"));
+        // Keys are the list's again: `+` adds a project, not a character.
+        projects_key(&mut app, KeyCode::Char('+'), KeyModifiers::NONE);
+        assert!(matches!(app.modal, Some(ModalState::Add(_))));
+        assert_eq!(app.sidebar.filter.as_deref(), Some("zz"));
+        app.modal = None;
+        // `/` resumes editing the same query; Esc while parked clears it.
+        projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(app.sidebar.filter_editing());
+        type_filter(&mut app, "z");
+        assert_eq!(app.sidebar.filter.as_deref(), Some("zzz"));
+        app.sidebar.leave_filter();
+        projects_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.sidebar.filter, None);
+
+        // Leaving an empty filter just closes it.
+        projects_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        app.sidebar.leave_filter();
+        assert_eq!(app.sidebar.filter, None);
     }
 
     #[test]

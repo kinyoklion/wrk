@@ -14,6 +14,7 @@ use wrk::ui::ModalState;
 use wrk::ui::projects::RowKey;
 
 use crate::chrome::popover_shadow;
+use crate::shortcuts::Command;
 use crate::theme::{Panel, Theme};
 use crate::workspace::{PaneTarget, Workspace};
 
@@ -69,11 +70,18 @@ impl Workspace {
             .pane(target)
             .and_then(|p| p.selection_text())
             .is_some_and(|t| !t.is_empty());
+        // The hints are the scheme's chords: ⌘C / ⌘V on a Mac.
+        let scheme = self.config.shortcuts;
+        let hint = |cmd: Command| cmd.label(scheme).unwrap_or_default();
         let mut first = Vec::new();
         if selected {
-            first.push(MenuItem::new("Copy", MenuCommand::Frontend(COPY)).hint("Ctrl+Shift+C"));
+            first.push(
+                MenuItem::new("Copy", MenuCommand::Frontend(COPY)).hint(hint(Command::EditCopy)),
+            );
         }
-        first.push(MenuItem::new("Paste", MenuCommand::Frontend(PASTE)).hint("Ctrl+Shift+V"));
+        first.push(
+            MenuItem::new("Paste", MenuCommand::Frontend(PASTE)).hint(hint(Command::EditPaste)),
+        );
         self.open_menu(MenuTarget::Pane(focus), position, first, cx);
     }
 

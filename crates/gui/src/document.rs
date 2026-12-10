@@ -790,10 +790,14 @@ impl Workspace {
             })
             .overflow_y_scroll()
             .track_scroll(&scroll)
+            .map(|d| crate::scroll::even_out(d, scroll.clone()))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
                     this.app.focus = wrk::pane::Focus::Claude;
+                    if crate::platform::is_context_click(e) {
+                        this.open_document_menu(e.position, cx);
+                    }
                     cx.notify();
                 }),
             )

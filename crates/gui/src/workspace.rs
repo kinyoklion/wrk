@@ -115,7 +115,8 @@ pub struct Workspace {
     pub body: Rect,
     pub drag: Option<Drag>,
     /// The terminal under the pointer, and the link in it underlined while
-    /// Ctrl is held (its viewport row and columns): Ctrl+click opens it.
+    /// the link modifier is held (its viewport row and columns): ⌘+click on
+    /// a Mac, Ctrl+click elsewhere, opens it.
     pub pointer_pane: Option<PaneTarget>,
     pub link_hover: Option<(PaneTarget, usize, std::ops::Range<usize>)>,
     /// Where the open context menu was asked for (window coordinates).
@@ -128,10 +129,18 @@ pub struct Workspace {
     pub wheel_rest: f32,
     clipboard_rx: Receiver<(String, bool)>,
     background: Option<WindowBackgroundAppearance>,
+    /// The window blur radius last set (macOS draws the blur itself).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    blur_applied: Option<u32>,
+    /// What the menu bar was built from, so it is rebuilt only on change.
+    pub menu_signature: Option<String>,
+    /// When the window was last moved or resized, until that is saved.
+    bounds_changed: Option<Instant>,
     last_generations: Vec<u64>,
     last_repaint: Instant,
     autostarted: bool,
     _appearance: Subscription,
+    _bounds: Subscription,
 }
 
 impl Workspace {
@@ -162,8 +171,27 @@ impl Workspace {
         let hooks_offer =
             app.settings.offer_hook_install && frontend::hooks_outdated(&app.settings);
 
+        // The shortcut scheme: the core's keymap hands the mac scheme's
+        // commands over to the window's ⌘ bindings (see `shortcuts`).
+        let config = config::load();
+        crate::shortcuts::apply_to_keymap(&mut app.keymap, config.shortcuts);
+        cx.bind_keys(crate::shortcuts::bindings(config.shortcuts));
+
         let focus = cx.focus_handle();
         window.focus(&focus);
+        let bounds = cx.observe_window_bounds(window, |this: &mut Self, _, _| {
+            this.bounds_changed = Some(Instant::now());
+        });
+        // Closing the window quits wrk, so it asks first as quitting does
+        // (`confirm_quit`); the tick closes it once the core says to quit.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = this.update(cx, |this, cx| {
+                frontend::request_quit(&mut this.app);
+                cx.notify();
+            });
+            false
+        });
         let appearance = cx.observe_window_appearance(window, |this: &mut Self, _, cx| {
             this.docs.clear();
             cx.notify();
@@ -185,7 +213,7 @@ impl Workspace {
         Workspace {
             app,
             runtime,
-            config: config::load(),
+            config,
             focus,
             settings_open: false,
             hooks_offer,
@@ -202,20 +230,20 @@ impl Workspace {
             wheel_rest: 0.0,
             clipboard_rx,
             background: None,
+            blur_applied: None,
+            menu_signature: None,
+            bounds_changed: None,
             last_generations: Vec::new(),
             last_repaint: Instant::now(),
             autostarted: false,
             _appearance: appearance,
+            _bounds: bounds,
         }
     }
 
     pub fn initial_background(config: &GuiConfig) -> WindowBackgroundAppearance {
         let theme = Theme::new(true, |p| config.glass(p));
-        if theme.any_see_through() {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        }
+        see_through_background(theme.any_see_through())
     }
 
     pub fn theme(&self, window: &Window) -> Theme {
@@ -242,17 +270,25 @@ impl Workspace {
         while let Ok((text, primary)) = self.clipboard_rx.try_recv() {
             let item = ClipboardItem::new_string(text);
             if primary {
-                cx.write_to_primary(item);
+                crate::platform::write_to_primary(cx, item);
             } else {
                 cx.write_to_clipboard(item);
             }
         }
 
         if self.app.should_quit {
+            self.save_bounds(window);
             window.remove_window();
             cx.quit();
             return;
         }
+        if self
+            .bounds_changed
+            .is_some_and(|at| at.elapsed() >= Duration::from_millis(500))
+        {
+            self.save_bounds(window);
+        }
+        self.refresh_menus(cx);
 
         if self.docs.column_changed() {
             changed = true;
@@ -266,6 +302,21 @@ impl Workspace {
             self.last_repaint = Instant::now();
             cx.notify();
         }
+    }
+
+    /// Remembers the window's size and position for the next launch (not
+    /// while maximized or full screen: the normal size is what comes back).
+    fn save_bounds(&mut self, window: &Window) {
+        self.bounds_changed = None;
+        if window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        let b = window.bounds();
+        self.config.window_width = f32::from(b.size.width);
+        self.config.window_height = f32::from(b.size.height);
+        self.config.window_x = Some(f32::from(b.origin.x));
+        self.config.window_y = Some(f32::from(b.origin.y));
+        self.save_config();
     }
 
     /// Output counters of every terminal on screen.
@@ -401,9 +452,43 @@ impl Workspace {
             self.image_key(key, cx);
             return;
         }
+        // The quit dialog's Quit is its default button: Return presses it,
+        // as in any Mac (or desktop) dialog. The core's own keys are y / n.
+        if key == "enter" && matches!(self.app.modal, Some(wrk::ui::ModalState::ConfirmQuit(_))) {
+            self.send_key(KeyCode::Char('y'), KeyModifiers::NONE, cx);
+            return;
+        }
 
-        // The window's own shortcuts (none collide with the TUI's Alt set).
-        if m.control && !m.alt {
+        // The sidebar filter is a text field: Ctrl/Cmd+V pastes into it and
+        // Ctrl/Cmd+C copies a selected query (Ctrl/Cmd+A, editing keys: core).
+        if (m.control || m.platform)
+            && !m.alt
+            && !m.shift
+            && self.app.modal.is_none()
+            && self.app.review.is_none()
+            && self.app.widgets.shown.is_none()
+            && self.app.focus == Focus::Projects
+            && self.app.sidebar.filter_editing()
+        {
+            match key {
+                "v" => {
+                    self.paste_clipboard(cx);
+                    cx.notify();
+                    return;
+                }
+                "c" => {
+                    self.copy_selection(cx);
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // The standard scheme's window shortcuts (none collide with the
+        // TUI's Alt set). The mac scheme's are ⌘ chords bound as actions
+        // (`shortcuts`), and there Ctrl belongs to the terminal.
+        if self.config.shortcuts == crate::config::Shortcuts::Standard && m.control && !m.alt {
             let handled = match (key, m.shift) {
                 ("c", true) => {
                     self.copy_selection(cx);
@@ -464,7 +549,7 @@ impl Workspace {
             return;
         }
 
-        let Some(key_event) = crate::keys::to_key_event(stroke) else {
+        let Some(key_event) = crate::keys::to_key_event(stroke, self.key_options()) else {
             return;
         };
         // A key typed into a terminal brings it back to the live screen.
@@ -484,7 +569,7 @@ impl Workspace {
         }
     }
 
-    fn install_hooks(&mut self, cx: &mut Context<Self>) {
+    pub fn install_hooks(&mut self, cx: &mut Context<Self>) {
         self.hooks_offer = false;
         match frontend::install_hooks(&self.app.settings) {
             Ok(()) => self.app.info = Some("agent hooks installed".into()),
@@ -503,7 +588,30 @@ impl Workspace {
         self.save_config();
     }
 
+    /// The settings' Slower / Faster buttons, for the wheel or the trackpad.
+    pub fn step_scroll_speed(&mut self, source: crate::scroll::Source, faster: bool) {
+        let speeds = self.config.scroll_speeds();
+        match source {
+            crate::scroll::Source::Wheel => {
+                self.config.wheel_scroll = crate::scroll::step(speeds.wheel, faster)
+            }
+            crate::scroll::Source::Trackpad => {
+                self.config.trackpad_scroll = crate::scroll::step(speeds.trackpad, faster)
+            }
+        }
+        self.save_config();
+    }
+
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        // A sidebar filter query selected with Ctrl/Cmd+A.
+        if self.app.focus == Focus::Projects
+            && self.app.sidebar.filter_editing()
+            && self.app.sidebar.filter_selected
+            && let Some(q) = self.app.sidebar.filter.clone()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(q));
+            return;
+        }
         let target = self.focused_pane_target();
         let text = target
             .and_then(|t| self.pane(t))
@@ -597,7 +705,7 @@ impl Workspace {
         match self.drag.take() {
             Some(Drag::Select(target)) => {
                 if let Some(text) = self.pane(target).and_then(PtyPane::selection_text) {
-                    cx.write_to_primary(ClipboardItem::new_string(text));
+                    crate::platform::write_to_primary(cx, ClipboardItem::new_string(text));
                 }
             }
             Some(Drag::Report(target, button)) => self.terminal_report(
@@ -612,16 +720,26 @@ impl Workspace {
     }
 
     fn sync_background(&mut self, theme: &Theme, window: &mut Window) {
-        let wanted = if theme.any_see_through() {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        };
+        let wanted = see_through_background(theme.any_see_through());
         if self.background != Some(wanted) {
             if self.background.is_some() {
                 window.set_background_appearance(wanted);
             }
             self.background = Some(wanted);
+        }
+        // On macOS the window draws its own blur, at the strength set in
+        // settings, behind the see-through panels.
+        #[cfg(target_os = "macos")]
+        {
+            let radius = if theme.any_see_through() {
+                self.config.blur_radius()
+            } else {
+                0
+            };
+            if self.blur_applied != Some(radius) {
+                crate::macos::set_blur_radius(window, radius);
+                self.blur_applied = Some(radius);
+            }
         }
     }
 
@@ -654,21 +772,25 @@ impl Render for Workspace {
         self.update_geometry(window);
         self.bounds.clear();
         self.app.refresh_sidebar();
+        crate::scroll::set_speeds(self.config.scroll_speeds());
         let decorations = window.window_decorations();
 
         let body = div()
+            .relative()
             .flex()
             .flex_row()
             .flex_1()
             .min_h_0()
             .when(!self.app.sidebar_hidden, |row| {
                 row.child(self.render_sidebar(&theme, cx))
-                    .child(self.render_sidebar_edge(&theme, cx))
             })
-            .child(self.render_main(&theme, window, cx));
+            .child(self.render_main(&theme, window, cx))
+            // Last, so it is above the sidebar and the panes.
+            .when(!self.app.sidebar_hidden, |row| {
+                row.child(self.render_sidebar_edge(&theme, cx))
+            });
 
-        div()
-            .id("workspace")
+        crate::shortcuts::on_actions(div().id("workspace"), cx)
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -676,13 +798,14 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_modifiers_changed(cx.listener(
                 |this, e: &gpui::ModifiersChangedEvent, window, cx| {
-                    // Pressing or letting go of Ctrl over a terminal shows or
-                    // hides the link under the pointer.
+                    // Pressing or letting go of the link modifier (⌘ on a
+                    // Mac, else Ctrl) over a terminal shows or hides the link
+                    // under the pointer.
                     if let Some(target) = this.pointer_pane {
                         this.terminal_hover(
                             target,
                             window.mouse_position(),
-                            e.modifiers.control,
+                            crate::platform::link_modifier(&e.modifiers),
                             cx,
                         );
                     }
@@ -703,7 +826,13 @@ impl Render for Workspace {
             .when(!theme.any_see_through(), |root| {
                 root.bg(theme.panel_solid(Panel::Chrome))
             })
-            .child(self.render_header(&theme, decorations, window.is_maximized(), cx))
+            .child(self.render_header(
+                &theme,
+                decorations,
+                window.is_maximized(),
+                window.is_fullscreen(),
+                cx,
+            ))
             .child(body)
             .child(self.render_status(&theme, cx))
             .children(self.render_banner(&theme, cx))
@@ -730,5 +859,19 @@ impl Render for Workspace {
                 _ => root,
             })
             .child(div().absolute().size(px(0.0)))
+    }
+}
+
+/// The window background for see-through panels. The desktop's compositor
+/// blurs behind a `Blurred` window on Linux; on macOS the window is plainly
+/// transparent and wrk sets the blur itself (`macos::set_blur_radius`), so
+/// its strength is a setting.
+fn see_through_background(see_through: bool) -> WindowBackgroundAppearance {
+    if !see_through {
+        WindowBackgroundAppearance::Opaque
+    } else if cfg!(target_os = "macos") {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Blurred
     }
 }
