@@ -25,6 +25,7 @@ const PADDING: f32 = 5.0;
 
 const COPY: &str = "copy";
 const PASTE: &str = "paste";
+const DOC_WIDTH: &str = "document-width";
 
 /// The target a sidebar row stands for.
 pub fn row_target(key: RowKey) -> MenuTarget {
@@ -88,7 +89,13 @@ impl Workspace {
     /// A right-click in a document tab.
     pub fn open_document_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.app.focus = Focus::Claude;
-        self.open_menu(MenuTarget::Pane(Focus::Claude), position, Vec::new(), cx);
+        let label = if self.config.document_full_width {
+            "Page width"
+        } else {
+            "Full width"
+        };
+        let first = vec![MenuItem::new(label, MenuCommand::Frontend(DOC_WIDTH)).hint("w")];
+        self.open_menu(MenuTarget::Pane(Focus::Claude), position, first, cx);
     }
 
     fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -96,6 +103,7 @@ impl Workspace {
         match self.app.pick_menu_item(index, self.body) {
             Some(MenuCommand::Frontend(COPY)) => self.copy_selection(cx),
             Some(MenuCommand::Frontend(PASTE)) => self.paste_clipboard(cx),
+            Some(MenuCommand::Frontend(DOC_WIDTH)) => self.toggle_document_width(cx),
             _ => {}
         }
         self.app.refresh_sidebar();

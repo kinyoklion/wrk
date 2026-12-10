@@ -118,6 +118,8 @@ pub struct GuiConfig {
     /// How far a trackpad scrolls: at 1 the content follows the fingers, as
     /// in native apps.
     pub trackpad_scroll: f32,
+    /// Documents fill their pane (`true`) or keep to a page-like column.
+    pub document_full_width: bool,
 }
 
 impl Default for GuiConfig {
@@ -136,6 +138,7 @@ impl Default for GuiConfig {
             blur: 0.35,
             wheel_scroll: 1.0,
             trackpad_scroll: 1.0,
+            document_full_width: false,
         }
     }
 }
