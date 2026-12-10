@@ -84,7 +84,6 @@ Search.
 | Shrink / grow agent pane | `Alt+h` / `Alt+l` | `⌃⌘←` / `⌃⌘→` | arrows say which way |
 | Shrink / grow sidebar | `Alt+[` / `Alt+]` | `⌃⌘[` / `⌃⌘]` | rule (with ⌃: `⇧⌘[` is taken) |
 | Pull requests | `Alt+g` | `⇧⌘G` | rule |
-| Received files | `Alt+j` | `⇧⌘J` | rule |
 | Widgets | `Alt+e` | `⇧⌘E` | rule |
 | Open link (picker) | `Alt+u` | `⇧⌘U` | rule |
 | Select mode | `Alt+s` | `⇧⌘S` | rule |
@@ -172,8 +171,8 @@ View       Show/Hide Sidebar ⌃⌘S · Split / Tabs ⇧⌘T · Focus Sidebar/Ag
            resize panes · Bigger ⌘+ · Smaller ⌘- · Actual Size ⌘0 ·
            scrolling · Shell Passthrough F12 · (macOS adds Enter Full Screen ⌃⌘F)
 Session    Previous ⇧⌘[ · Next ⇧⌘] · (the project's sessions, ⌘1–9) ·
-           Pull Requests ⇧⌘G · Received Files… ⇧⌘J · Widgets ⇧⌘E ·
-           Open Link… ⇧⌘U · Open Notification ⇧⌘O · Clear Notification ⇧⌘K
+           Pull Requests ⇧⌘G · Widgets ⇧⌘E · Open Link… ⇧⌘U ·
+           Open Notification ⇧⌘O · Clear Notification ⇧⌘K
 Window     Minimize ⌘M · Zoom · (macOS's window items; no second full-screen item)
 Help       wrk on GitHub · Keyboard Shortcuts (opens a document tab)
 ```
