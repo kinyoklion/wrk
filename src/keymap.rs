@@ -54,6 +54,8 @@ pub enum GlobalAction {
     SendFiles,
     /// List the pull requests sessions opened.
     PullRequests,
+    /// List the files sessions sent to this machine.
+    ReceivedFiles,
 }
 
 impl GlobalAction {
@@ -86,6 +88,7 @@ impl GlobalAction {
             Self::ClearNotification => "Alt+c",
             Self::SendFiles => "Alt+p",
             Self::PullRequests => "Alt+g",
+            Self::ReceivedFiles => "Alt+j",
         }
     }
 
@@ -117,6 +120,7 @@ impl GlobalAction {
         Self::ClearNotification,
         Self::SendFiles,
         Self::PullRequests,
+        Self::ReceivedFiles,
     ];
 }
 
@@ -373,6 +377,7 @@ fn action_name(a: GlobalAction) -> &'static str {
         GlobalAction::ClearNotification => "clear_notification",
         GlobalAction::SendFiles => "send_files",
         GlobalAction::PullRequests => "pull_requests",
+        GlobalAction::ReceivedFiles => "received_files",
     }
 }
 

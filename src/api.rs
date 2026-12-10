@@ -704,6 +704,7 @@ pub(crate) mod tests {
         Tab::Markdown(MarkdownTab {
             name: "notes.md".into(),
             path: dir.join("notes.md"),
+            opened_by: None,
             source: "# hi".into(),
             rendered: wrk_markdown::RenderedDoc::default(),
             render_width: 0,
@@ -724,6 +725,7 @@ pub(crate) mod tests {
             shell_passthrough: None,
             claude_sessions: vec![],
             session_names: Default::default(),
+            documents: Vec::new(),
             plugin: None,
             plugin_config: Default::default(),
             remote: None,

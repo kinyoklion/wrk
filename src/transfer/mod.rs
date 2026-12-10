@@ -34,6 +34,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use wrk_plugin::proto::{Offer, OfferedFile, ProjectPayload, TransferResponse};
 
 mod app;
+pub mod received;
 
 /// A transfer that moves no bytes for this long is stopped.
 pub const STALL: Duration = Duration::from_secs(60);

@@ -78,6 +78,8 @@ pub enum MenuCommand {
     Passthrough,
     /// The pull-request list.
     PullRequests,
+    /// The received files list.
+    ReceivedFiles,
     /// Run a plugin's action on what it was listed on.
     Plugin {
         plugin: String,
@@ -500,6 +502,12 @@ impl App {
                             .hint(self.key_hint(GlobalAction::PullRequests)),
                     );
                 }
+                if !self.received.files.is_empty() {
+                    items.push(
+                        MenuItem::new("Received files", MenuCommand::ReceivedFiles)
+                            .hint(self.key_hint(GlobalAction::ReceivedFiles)),
+                    );
+                }
             }
         }
         items
@@ -710,6 +718,7 @@ impl App {
             }
             MenuCommand::Passthrough => self.toggle_shell_passthrough(),
             MenuCommand::PullRequests => self.open_pr_list(),
+            MenuCommand::ReceivedFiles => self.open_received_list(),
             MenuCommand::Plugin {
                 plugin,
                 action,

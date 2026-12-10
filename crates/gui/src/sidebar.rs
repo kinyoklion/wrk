@@ -349,7 +349,7 @@ impl Workspace {
                         status_dot(status, theme).size(px(7.0)).into_any_element()
                     }
                 };
-                base.pl(px(26.0))
+                base.pl(px(if info.nested { 42.0 } else { 26.0 }))
                     .pr(px(8.0))
                     .h(px(26.0))
                     .when(info.active && !selected, |r| r.bg(theme.track))

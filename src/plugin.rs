@@ -227,6 +227,8 @@ pub enum PluginEvent {
     Received {
         plugin: String,
         project: String,
+        /// The session that sent them.
+        session_id: Option<String>,
         files: Vec<(OfferedFile, PathBuf, Result<()>)>,
     },
     /// Each file of `send`, with its path in the session (maybe empty) or why
@@ -695,6 +697,7 @@ impl Worker {
                 PluginEvent::Received {
                     plugin,
                     project: project.name,
+                    session_id,
                     files,
                 }
             }

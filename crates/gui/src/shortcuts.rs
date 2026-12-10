@@ -106,6 +106,7 @@ commands![
     ShowSession8,
     ShowSession9,
     PullRequests,
+    ReceivedFiles,
     Widgets,
     OpenLink,
     OpenNotification,
@@ -142,6 +143,7 @@ impl Command {
             C::PrevSession => G::PrevClaudeTab,
             C::NextSession => G::NextClaudeTab,
             C::PullRequests => G::PullRequests,
+            C::ReceivedFiles => G::ReceivedFiles,
             C::Widgets => G::Widgets,
             C::OpenLink => G::OpenLinkPicker,
             C::OpenNotification => G::OpenNotification,
@@ -202,6 +204,7 @@ impl Command {
             C::ShowSession8 => "cmd-8",
             C::ShowSession9 => "cmd-9",
             C::PullRequests => "cmd-shift-g",
+            C::ReceivedFiles => "cmd-shift-j",
             C::Widgets => "cmd-shift-e",
             C::OpenLink => "cmd-shift-u",
             C::OpenNotification => "cmd-shift-o",
@@ -428,6 +431,7 @@ pub fn menus(sessions: &[String], prs: bool) -> Vec<Menu> {
     if prs {
         session_items.push(item("Pull Requests…", C::PullRequests));
     }
+    session_items.push(item("Received Files…", C::ReceivedFiles));
     session_items.extend([
         item("Widgets…", C::Widgets),
         item("Open Link…", C::OpenLink),
@@ -546,6 +550,7 @@ pub const KEY_LIST: &[(&str, &[Command])] = &[
     ("Hide the sidebar", &[Command::ToggleSidebar]),
     ("Open a document", &[Command::OpenDocument]),
     ("Pull requests", &[Command::PullRequests]),
+    ("Received files", &[Command::ReceivedFiles]),
     ("Links in the pane", &[Command::OpenLink]),
     ("Send files", &[Command::SendFiles]),
     ("Widgets", &[Command::Widgets]),

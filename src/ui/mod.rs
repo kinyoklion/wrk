@@ -3,6 +3,7 @@ pub mod modal;
 pub mod projects;
 pub mod prompt;
 pub mod prs;
+pub mod received;
 pub mod review;
 
 use ratatui::Frame;
@@ -21,7 +22,8 @@ use crate::status::HookEvent;
 use crate::store::{LayoutMode, Project};
 use crate::ui::projects::{ProjectStatus, ProjectView, SessionInfo, SessionKind};
 use crate::{
-    App, ClaudeTab, PluginAttach, ProjectSession, Tab, claude_pane_split, compute_layout, widget,
+    App, ClaudeTab, PluginAttach, ProjectSession, Tab, TabSlot, claude_pane_split, compute_layout,
+    nested_order, nests_under, widget,
 };
 use wrk_markdown::MarkdownView;
 
@@ -85,49 +87,89 @@ pub(crate) fn project_view(
         session_id.and_then(|id| prs.get(&(project.name.clone(), id.clone())).copied())
     };
     match sessions.get(&project.name) {
-        Some(session) => ProjectView {
-            loaded: true,
-            sessions: session
-                .tabs
-                .iter()
-                .enumerate()
-                .map(|(i, tab)| SessionInfo {
-                    name: tab.name().to_string(),
-                    kind: match tab {
-                        Tab::Claude(c) => SessionKind::Agent(agent_status(project, c)),
-                        Tab::Markdown(_) => SessionKind::Markdown,
-                    },
-                    active: is_active && i == session.active_tab,
-                    pr: match tab {
-                        Tab::Claude(c) => pr(c.session_id.as_ref()),
-                        Tab::Markdown(_) => None,
-                    },
-                    note: match tab {
-                        Tab::Claude(c) => {
-                            crate::remote::listed_note(project, c.session_id.as_deref())
-                        }
-                        Tab::Markdown(_) => None,
-                    },
-                })
-                .collect(),
-        },
-        None => ProjectView {
-            loaded: false,
-            sessions: project
+        Some(session) => {
+            let slots: Vec<TabSlot> = session.tabs.iter().map(crate::tab_slot).collect();
+            ProjectView {
+                loaded: true,
+                sessions: session
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tab)| SessionInfo {
+                        name: tab.name().to_string(),
+                        kind: match tab {
+                            Tab::Claude(c) => SessionKind::Agent(agent_status(project, c)),
+                            Tab::Markdown(_) => SessionKind::Markdown,
+                        },
+                        active: is_active && i == session.active_tab,
+                        pr: match tab {
+                            Tab::Claude(c) => pr(c.session_id.as_ref()),
+                            Tab::Markdown(_) => None,
+                        },
+                        note: match tab {
+                            Tab::Claude(c) => {
+                                crate::remote::listed_note(project, c.session_id.as_deref())
+                            }
+                            Tab::Markdown(_) => None,
+                        },
+                        nested: nests_under(&slots, slots[i]),
+                    })
+                    .collect(),
+            }
+        }
+        None => {
+            // What opening it will show: its sessions, then the documents
+            // still there, each under the session that opened it.
+            let mut infos: Vec<(TabSlot, SessionInfo)> = project
                 .claude_sessions
                 .iter()
-                .map(|sr| SessionInfo {
-                    name: sr.name.clone(),
-                    kind: SessionKind::Agent(
-                        crate::remote::listed_status(project, sr.session_id.as_deref())
-                            .map_or(ProjectStatus::None, listed_status),
-                    ),
-                    active: false,
-                    pr: pr(sr.session_id.as_ref()),
-                    note: crate::remote::listed_note(project, sr.session_id.as_deref()),
+                .map(|sr| {
+                    let info = SessionInfo {
+                        name: sr.name.clone(),
+                        kind: SessionKind::Agent(
+                            crate::remote::listed_status(project, sr.session_id.as_deref())
+                                .map_or(ProjectStatus::None, listed_status),
+                        ),
+                        active: false,
+                        pr: pr(sr.session_id.as_ref()),
+                        note: crate::remote::listed_note(project, sr.session_id.as_deref()),
+                        nested: false,
+                    };
+                    (TabSlot::Agent(sr.session_id.as_deref()), info)
                 })
-                .collect(),
-        },
+                .collect();
+            infos.extend(
+                project
+                    .documents
+                    .iter()
+                    .filter(|d| d.path.is_file())
+                    .map(|d| {
+                        let info = SessionInfo {
+                            name: crate::document_name(&d.path),
+                            kind: SessionKind::Markdown,
+                            active: false,
+                            pr: None,
+                            note: None,
+                            nested: false,
+                        };
+                        (TabSlot::Document(d.session_id.as_deref()), info)
+                    }),
+            );
+            let slots: Vec<TabSlot> = infos.iter().map(|(slot, _)| *slot).collect();
+            let mut infos: Vec<Option<SessionInfo>> =
+                infos.into_iter().map(|(_, info)| Some(info)).collect();
+            ProjectView {
+                loaded: false,
+                sessions: nested_order(&slots)
+                    .into_iter()
+                    .filter_map(|i| {
+                        let mut info = infos[i].take()?;
+                        info.nested = nests_under(&slots, slots[i]);
+                        Some(info)
+                    })
+                    .collect(),
+            }
+        }
     }
 }
 
@@ -252,6 +294,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 m.render(area, frame.buffer_mut(), &theme);
             }
             ModalState::PullRequests(m) => {
+                if let Some(cursor) = m.render(area, frame.buffer_mut(), &theme) {
+                    frame.set_cursor_position(cursor);
+                }
+            }
+            ModalState::ReceivedFiles(m) => {
                 if let Some(cursor) = m.render(area, frame.buffer_mut(), &theme) {
                     frame.set_cursor_position(cursor);
                 }
@@ -998,6 +1045,8 @@ pub enum ModalState {
     SendFiles(modal::SendFilesModal),
     /// The list of pull requests sessions opened (`Alt+g`).
     PullRequests(prs::PrListModal),
+    /// The list of files sessions sent here (`Alt+j`).
+    ReceivedFiles(received::ReceivedListModal),
     /// A context menu (a right-click, or `m` in the sidebar).
     ContextMenu(crate::menu::ContextMenu),
 }
