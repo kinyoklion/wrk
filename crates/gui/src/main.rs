@@ -19,6 +19,7 @@ mod panes;
 mod platform;
 mod review;
 mod scroll;
+mod shell_env;
 mod shortcuts;
 mod sidebar;
 mod terminal;
@@ -143,11 +144,17 @@ fn initial_bounds(config: &config::GuiConfig, cx: &App) -> Bounds<gpui::Pixels> 
 }
 
 fn main() -> anyhow::Result<()> {
+    if shell_env::print_if_asked() {
+        return Ok(());
+    }
     wrk::run_cli_with(run_window)
 }
 
 fn run_window() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Before anything starts a thread, and before the core reads settings or
+    // launches plugins: every process wrk starts inherits this environment.
+    shell_env::adopt_when_launched_from_desktop();
     #[cfg(target_os = "macos")]
     macos::set_app_name(shortcuts::APP_NAME);
     Application::new().with_assets(Assets).run(|cx: &mut App| {
