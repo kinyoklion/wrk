@@ -31,8 +31,8 @@ pub use wrk_plugin::proto::{
     ProjectsResponse, RemoveResponse, SessionPr,
 };
 use wrk_plugin::proto::{
-    AttachKind, AttachRequest, HelloResponse, ListResponse, OfferedFile, ProjectPayload,
-    PrsResponse, Request, TransferResponse,
+    AttachKind, AttachRequest, ErrorReply, HelloResponse, ListResponse, OfferedFile,
+    ProjectPayload, PrsResponse, Request, TransferResponse,
 };
 
 use crate::settings::PluginConfig;
@@ -538,7 +538,18 @@ impl Worker {
                         return Ok(None);
                     }
                     let projects: ProjectsResponse =
-                        client::call(&conn.socket, &Request::ListProjects, conn.timeout)?;
+                        client::call(&conn.socket, &Request::ListProjects, conn.timeout).map_err(
+                            |mut e| {
+                                // A failure's actions are offered only by a
+                                // plugin that runs them.
+                                if !conn.caps.actions
+                                    && let Some(reply) = e.downcast_mut::<ErrorReply>()
+                                {
+                                    reply.actions.clear();
+                                }
+                                e
+                            },
+                        )?;
                     Ok(Some(Listing {
                         projects,
                         can_create: conn.caps.create,
@@ -888,6 +899,12 @@ pub(crate) mod tests {
         seen: Option<std::sync::mpsc::Sender<AttachRequest>>,
         closed: Option<std::sync::mpsc::Sender<String>>,
     ) {
+        // While `<socket>.signed-out` exists, `list_projects` fails offering
+        // a "Sign in" action, which removes it.
+        let signed_out = listener
+            .local_addr()
+            .ok()
+            .and_then(|a| a.as_pathname().map(signed_out_marker));
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
             if BufReader::new(&stream).read_line(&mut line).unwrap_or(0) == 0 {
@@ -931,6 +948,12 @@ pub(crate) mod tests {
                         proto::ok_reply(&serde_json::json!({}))
                     }
                 }
+                Request::ListProjects if signed_out.as_ref().is_some_and(|m| m.exists()) => {
+                    Ok(proto::error_reply_with_actions(
+                        "not signed in: run `fake login`",
+                        &[action("sign-in", "Sign in", true)],
+                    ))
+                }
                 Request::ListProjects => proto::ok_reply(&ProjectsResponse {
                     group: Some("fakes".into()),
                     note: None,
@@ -954,14 +977,21 @@ pub(crate) mod tests {
                     title: format!("Run {action}"),
                     ..Default::default()
                 }),
-                // Says what it ran on; `new-vm` makes box-1.
+                // Says what it ran on; `new-vm` makes box-1; `sign-in` signs in.
                 Request::Action {
                     action,
                     project,
                     session_id,
                     values,
                 } => proto::ok_reply(&CreateResponse {
-                    project: (action == "new-vm").then(|| "b1".to_string()),
+                    project: {
+                        if action == "sign-in"
+                            && let Some(marker) = &signed_out
+                        {
+                            let _ = std::fs::remove_file(marker);
+                        }
+                        (action == "new-vm").then(|| "b1".to_string())
+                    },
                     session: None,
                     message: Some(format!(
                         "{action} on {}/{} with {}",
@@ -1038,6 +1068,14 @@ pub(crate) mod tests {
             };
             let _ = (&stream).write_all(format!("{}\n", reply.unwrap()).as_bytes());
         }
+    }
+
+    /// The file whose presence makes the fake plugin on `socket` fail its
+    /// listings as signed out (see [`serve_fake`]).
+    pub(crate) fn signed_out_marker(socket: &Path) -> PathBuf {
+        let mut marker = socket.as_os_str().to_owned();
+        marker.push(".signed-out");
+        PathBuf::from(marker)
     }
 
     /// An in-process fake plugin on `socket` (no launch needed).
@@ -1357,6 +1395,38 @@ pub(crate) mod tests {
                 assert!(result.unwrap_err().to_string().contains("can't create"));
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_listings_actions_come_only_from_a_plugin_that_runs_them() {
+        for actions in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("fake.sock");
+            let caps = Capabilities {
+                projects: true,
+                actions,
+                ..Default::default()
+            };
+            let _seen = spawn_fake(&socket, caps);
+            std::fs::write(signed_out_marker(&socket), "").unwrap();
+            let mut host = host(dir.path(), config(None, Some(&socket)));
+            match host.worker("p").run(Job::ListProjects) {
+                Some(PluginEvent::Projects { result, .. }) => {
+                    let err = result.unwrap_err();
+                    assert!(err.to_string().contains("not signed in"), "{err}");
+                    let offered: Vec<String> = err
+                        .downcast_ref::<ErrorReply>()
+                        .expect("the plugin's error reply")
+                        .actions
+                        .iter()
+                        .map(|a| a.id.clone())
+                        .collect();
+                    let expected: &[&str] = if actions { &["sign-in"] } else { &[] };
+                    assert_eq!(offered, expected, "actions cap: {actions}");
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 

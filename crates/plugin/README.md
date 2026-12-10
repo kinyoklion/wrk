@@ -88,6 +88,8 @@ A successful reply is the method's response object with `"ok": true` added. A
 failure is `{"ok": false, "error": "<message>"}`, and wrk shows the message
 **verbatim in the tab**, so write it for the user (say what's wrong and what to
 change). In Rust, use `proto::ok_reply(&body)` and `proto::error_reply(msg)`.
+A failed `list_projects` may also offer `actions` to fix it (see
+[Actions on a failed listing](#action_form-and-action--your-own-menu-items-actions-capability)).
 
 Both sides ignore unknown fields, and every optional field has a default. An
 older plugin keeps working with a newer wrk, and you may add fields of your own
@@ -422,6 +424,35 @@ it, so an action can make something as well as change it ("New session on
 this box"). An error reply is shown in the form, or in the status bar for an
 action without one. Send a thing's actions on every listing; an action listed
 nowhere is never offered.
+
+**Actions on a failed listing.** When `list_projects` fails for a reason the
+person can fix from wrk (signed out, say), put `actions` beside `error` in the
+error reply, the same shape as a listing's:
+
+```json
+{"ok":false,"error":"not signed in to termag at …: run `termag login`","actions":[{"id":"sign-in","label":"Sign in","form":true}]}
+```
+
+While the listing keeps failing, the group heading's menu offers these in
+place of the group actions from the last good listing (a group that has never
+listed has no others). They run like any group action: `action_form` first
+when `form` is set, then `action` with no `project`. wrk lists your projects
+again after the action, and that listing clears the error when the fix worked.
+An error reply without `actions` keeps the last good listing's group actions;
+the projects' and sessions' actions are never touched by a failure, like the
+projects themselves. Only with the `actions` capability (otherwise the field is
+ignored), and only on `list_projects`: other methods' error replies ignore it.
+In Rust, write it with `proto::error_reply_with_actions(msg, &actions)`:
+
+```rust
+use wrk_plugin::proto::{PluginAction, error_reply_with_actions};
+
+let reply = error_reply_with_actions(
+    "not signed in: run `termag login`",
+    &[PluginAction { id: "sign-in".into(), label: "Sign in".into(), form: true }],
+);
+assert!(reply.contains(r#""actions":[{"id":"sign-in""#));
+```
 
 ### `fetch` and `put` — moving files (`fetch` and `put` capabilities)
 

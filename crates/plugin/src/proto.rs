@@ -724,6 +724,39 @@ pub fn error_reply(message: impl Display) -> String {
     serde_json::json!({ "ok": false, "error": message.to_string() }).to_string()
 }
 
+/// Render an error reply line that also offers `actions`:
+/// `{"ok":false,"error":"<message>","actions":[…]}`. Only a failed
+/// [`Request::ListProjects`] reads them (with the `actions` capability): they
+/// replace the group heading's actions while the listing keeps failing, so the
+/// fix ("Sign in…") is one menu item away. With no actions it is
+/// [`error_reply`].
+pub fn error_reply_with_actions(message: impl Display, actions: &[PluginAction]) -> String {
+    let mut reply = serde_json::json!({ "ok": false, "error": message.to_string() });
+    if !actions.is_empty() {
+        reply["actions"] = serde_json::to_value(actions).unwrap_or_default();
+    }
+    reply.to_string()
+}
+
+/// A plugin's `{"ok": false}` reply, as the error [`parse_reply`] returns (so
+/// `err.downcast_ref::<ErrorReply>()` finds it, through any context added
+/// since). It displays as the plugin's message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ErrorReply {
+    pub message: String,
+    /// The reply's `actions` (see [`error_reply_with_actions`]); a malformed
+    /// list is ignored.
+    pub actions: Vec<PluginAction>,
+}
+
+impl Display for ErrorReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ErrorReply {}
+
 /// Parse a reply line into `T`, turning an `{"ok": false}` envelope into an
 /// `Err` carrying the plugin's message. The envelope's `ok` field is otherwise
 /// ignored.
@@ -738,8 +771,13 @@ pub fn parse_reply<T: DeserializeOwned>(line: &str) -> Result<T> {
         let message = value
             .get("error")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("the plugin reported an unspecified error");
-        return Err(anyhow!("{message}"));
+            .unwrap_or("the plugin reported an unspecified error")
+            .to_string();
+        let actions = value
+            .get("actions")
+            .and_then(|a| serde_json::from_value(a.clone()).ok())
+            .unwrap_or_default();
+        return Err(ErrorReply { message, actions }.into());
     }
     serde_json::from_value(value).map_err(|e| anyhow!("unexpected reply ({e}): {line}"))
 }
@@ -815,6 +853,33 @@ mod tests {
         };
         assert_eq!(a.kind, AttachKind::Shell);
         assert!(a.session_id.is_none() && !a.fresh && a.wrk_sock.is_none());
+    }
+
+    #[test]
+    fn an_error_reply_can_carry_actions() {
+        let sign_in = PluginAction {
+            id: "sign-in".into(),
+            label: "Sign in".into(),
+            form: true,
+        };
+        let line = error_reply_with_actions("not signed in", std::slice::from_ref(&sign_in));
+        assert_eq!(
+            line,
+            r#"{"ok":false,"error":"not signed in","actions":[{"id":"sign-in","label":"Sign in","form":true}]}"#
+        );
+        let err = parse_reply::<ProjectsResponse>(&line).unwrap_err();
+        assert_eq!(err.to_string(), "not signed in");
+        let reply = err.downcast_ref::<ErrorReply>().unwrap();
+        assert_eq!(reply.actions, vec![sign_in]);
+        // Through added context too.
+        let err = err.context("listing");
+        assert_eq!(err.downcast_ref::<ErrorReply>().unwrap().actions.len(), 1);
+
+        // Without actions it is the plain error reply; malformed ones are ignored.
+        assert_eq!(error_reply_with_actions("x", &[]), error_reply("x"));
+        let err =
+            parse_reply::<ProjectsResponse>(r#"{"ok":false,"error":"x","actions":3}"#).unwrap_err();
+        assert!(err.downcast_ref::<ErrorReply>().unwrap().actions.is_empty());
     }
 
     #[test]

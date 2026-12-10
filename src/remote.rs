@@ -60,8 +60,47 @@ pub struct RemoteGroup {
     /// The heading's plugin actions (empty unless the plugin advertises
     /// `actions`, as are its projects' and sessions').
     pub actions: Vec<PluginAction>,
+    /// The actions the latest failed listing offered (its error reply's
+    /// `actions`); while it keeps failing they replace [`actions`](Self::actions)
+    /// on the heading (see [`heading_actions`](Self::heading_actions)).
+    pub error_actions: Vec<PluginAction>,
     /// A listing has arrived at least once.
     pub listed: bool,
+}
+
+impl RemoteGroup {
+    /// What the heading's context menu offers: a failing listing's own
+    /// actions ("Sign in…") when it sent any, else the last good listing's.
+    pub fn heading_actions(&self) -> &[PluginAction] {
+        if self.error.is_some() && !self.error_actions.is_empty() {
+            &self.error_actions
+        } else {
+            &self.actions
+        }
+    }
+}
+
+/// Why a listing failed: the message for the heading and status bar, and the
+/// actions the plugin's error reply offered (see [`RemoteGroup::heading_actions`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListingError {
+    pub message: String,
+    pub actions: Vec<PluginAction>,
+}
+
+impl From<String> for ListingError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for ListingError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
 }
 
 /// A project (and maybe a tab) to open as soon as a listing includes it: what
@@ -145,7 +184,7 @@ impl Remote {
     pub fn apply(
         &mut self,
         plugin: &str,
-        result: Result<Option<Listing>, String>,
+        result: Result<Option<Listing>, ListingError>,
         home: &Path,
     ) -> Vec<String> {
         self.apply_at(plugin, result, home, Instant::now())
@@ -155,7 +194,7 @@ impl Remote {
     fn apply_at(
         &mut self,
         plugin: &str,
-        result: Result<Option<Listing>, String>,
+        result: Result<Option<Listing>, ListingError>,
         home: &Path,
         now: Instant,
     ) -> Vec<String> {
@@ -190,12 +229,14 @@ impl Remote {
                             can_close: false,
                             can_confirm_close: false,
                             actions: Vec::new(),
+                            error_actions: Vec::new(),
                             listed: false,
                         });
                         self.groups.last_mut().expect("just pushed")
                     }
                 };
-                group.error = Some(error);
+                group.error = Some(error.message);
+                group.error_actions = error.actions;
                 Vec::new()
             }
             Ok(Some(mut listing)) => {
@@ -260,6 +301,7 @@ impl Remote {
                     can_close: listing.can_close,
                     can_confirm_close: listing.can_confirm_close,
                     actions: listing.projects.actions,
+                    error_actions: Vec::new(),
                     listed: true,
                 };
                 match position {
@@ -440,7 +482,7 @@ mod tests {
         }
     }
 
-    fn listing(projects: Vec<RemoteProject>) -> Result<Option<Listing>, String> {
+    fn listing(projects: Vec<RemoteProject>) -> Result<Option<Listing>, ListingError> {
         Ok(Some(Listing {
             projects: ProjectsResponse {
                 group: Some("boxes".into()),
@@ -564,6 +606,56 @@ mod tests {
         // A plugin that fails before it ever listed still gets a group, to say so.
         remote.apply("other", Err("starting the plugin failed".into()), home);
         assert!(remote.group("other").unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn a_failed_listings_actions_replace_the_headings_until_it_lists_again() {
+        let act = |id: &str| PluginAction {
+            id: id.into(),
+            label: id.into(),
+            form: false,
+        };
+        let failed = |actions: Vec<PluginAction>| {
+            Err(ListingError {
+                message: "not signed in".into(),
+                actions,
+            })
+        };
+        let mut remote = Remote::default();
+        let home = Path::new("/h");
+        // Never listed: the failure's actions are all the heading has.
+        remote.apply("boxes", failed(vec![act("sign-in")]), home);
+        assert_eq!(
+            remote.group("boxes").unwrap().heading_actions(),
+            [act("sign-in")]
+        );
+
+        let mut good = listing(vec![sdk_research(vec![])]);
+        if let Ok(Some(l)) = &mut good {
+            l.can_act = true;
+            l.projects.actions = vec![act("new-vm")];
+            l.projects.projects[0].actions = vec![act("restart")];
+        }
+        remote.apply("boxes", good, home);
+        let group = remote.group("boxes").unwrap();
+        assert_eq!(group.heading_actions(), [act("new-vm")]);
+        assert!(group.error_actions.is_empty());
+
+        // A failure with actions offers them in place of the listing's; the
+        // projects keep theirs.
+        remote.apply("boxes", failed(vec![act("sign-in")]), home);
+        let group = remote.group("boxes").unwrap();
+        assert_eq!(group.heading_actions(), [act("sign-in")]);
+        assert_eq!(
+            group.projects[0].remote.as_ref().unwrap().actions,
+            [act("restart")]
+        );
+        // One without keeps the last good listing's.
+        remote.apply("boxes", failed(Vec::new()), home);
+        assert_eq!(
+            remote.group("boxes").unwrap().heading_actions(),
+            [act("new-vm")]
+        );
     }
 
     #[test]
