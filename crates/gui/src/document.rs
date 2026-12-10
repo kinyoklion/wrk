@@ -142,6 +142,8 @@ enum Block {
         aligns: Vec<Alignment>,
         head: Vec<Vec<Span>>,
         rows: Vec<Vec<Vec<Span>>>,
+        /// Each column's measured widths, made at the first render.
+        measured: Rc<RefCell<Option<Vec<ColumnWidth>>>>,
     },
     Rule,
     Image {
@@ -539,6 +541,7 @@ impl Builder<'_> {
                         aligns: t.aligns,
                         head: t.head,
                         rows: t.rows,
+                        measured: Rc::default(),
                     });
                 }
             }
@@ -643,6 +646,148 @@ fn bgra(mut pixels: RgbaImage) -> RgbaImage {
 
 fn render_image(pixels: RgbaImage) -> RenderImage {
     RenderImage::new(vec![wrk_markdown::image_crate::Frame::new(pixels)])
+}
+
+/// Make `d` scroll sideways only. gpui otherwise turns a vertical wheel over
+/// it into sideways scrolling (while the page scrolls too); this way the
+/// wheel scrolls the page, and a trackpad's sideways swipe or Shift+wheel
+/// scrolls `d`.
+fn scroll_sideways(mut d: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    d.style().restrict_scroll_to_axis = Some(true);
+    d.overflow_x_scroll()
+}
+
+// ------------------------------------------------------------------ tables
+
+/// Table text size, and each cell's horizontal padding (either side).
+const TABLE_TEXT: f32 = 14.5;
+const CELL_PAD: f32 = 10.0;
+/// A column never needs to be wider than this to fit its longest word: a
+/// longer one (a URL, a hash) breaks instead.
+const MAX_WORD: f32 = 320.0;
+/// A wrapping column's width when the table is too wide for its room.
+const COMFORT: f32 = 240.0;
+
+/// A table column's widths, padding included: `natural` fits its longest
+/// cell on one line, `min` its longest word.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ColumnWidth {
+    natural: f32,
+    min: f32,
+}
+
+fn table_columns(head: &[Vec<Span>], rows: &[Vec<Vec<Span>>]) -> usize {
+    head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0))
+}
+
+/// Lay a table's columns out in `available` pixels. Each column has three
+/// widths: its natural one (longest cell on one line), a comfortable one (no
+/// wider than natural, no narrower than its longest word, else about
+/// [`COMFORT`]), and its minimum (its longest word). The table takes the
+/// widest that fits, sharing out the room between two of them in proportion
+/// to what each column wants; when even the minimums don't fit, it is laid
+/// out at the comfortable widths and scrolls sideways, rather than wrapping
+/// prose a word to a line.
+fn column_widths(measured: &[ColumnWidth], cols: usize, available: f32) -> Vec<f32> {
+    let get = |c: usize| {
+        let m = measured.get(c).copied().unwrap_or_default();
+        let min = m.min.max(CELL_PAD * 2.0 + 8.0);
+        let natural = m.natural.max(min);
+        (natural, natural.min(COMFORT.max(min)), min)
+    };
+    let natural: Vec<f32> = (0..cols).map(|c| get(c).0).collect();
+    let comfort: Vec<f32> = (0..cols).map(|c| get(c).1).collect();
+    let min: Vec<f32> = (0..cols).map(|c| get(c).2).collect();
+    let sum = |w: &[f32]| w.iter().sum::<f32>();
+    // Between `lo` and `hi`, filling `available` exactly.
+    let share = |lo: &[f32], hi: &[f32]| -> Vec<f32> {
+        let (l, h) = (sum(lo), sum(hi));
+        let t = if h > l {
+            (available - l) / (h - l)
+        } else {
+            0.0
+        };
+        lo.iter().zip(hi).map(|(a, b)| a + (b - a) * t).collect()
+    };
+    if sum(&natural) <= available {
+        natural
+    } else if sum(&comfort) <= available {
+        share(&comfort, &natural)
+    } else if sum(&min) <= available {
+        share(&min, &comfort)
+    } else {
+        comfort
+    }
+}
+
+/// Measure every table in `blocks` that hasn't been, with the window's text
+/// system: each cell's text on one line, and its longest word.
+fn measure_tables(blocks: &[Block], ink: &Ink, text: &gpui::WindowTextSystem) {
+    for block in blocks {
+        match block {
+            Block::Quote(inner) => measure_tables(inner, ink, text),
+            Block::List { items, .. } => {
+                for (_, inner) in items {
+                    measure_tables(inner, ink, text);
+                }
+            }
+            Block::Table {
+                head,
+                rows,
+                measured,
+                ..
+            } => {
+                if measured.borrow().is_some() {
+                    continue;
+                }
+                let mut widths = vec![ColumnWidth::default(); table_columns(head, rows)];
+                let cells = head.iter().enumerate().map(|(c, s)| (c, s, true)).chain(
+                    rows.iter()
+                        .flat_map(|row| row.iter().enumerate().map(|(c, s)| (c, s, false))),
+                );
+                for (c, spans, header) in cells {
+                    let (natural, word) = measure_cell(spans, ink, header, text);
+                    let w = &mut widths[c];
+                    // Rounded up, plus a pixel, so text measured to fit on a
+                    // line isn't wrapped by a rounding difference.
+                    w.natural = w.natural.max(natural.ceil() + 1.0 + CELL_PAD * 2.0);
+                    w.min = w.min.max(word.min(MAX_WORD).ceil() + 1.0 + CELL_PAD * 2.0);
+                }
+                *measured.borrow_mut() = Some(widths);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A cell's width on one line, and its widest word.
+fn measure_cell(
+    spans: &[Span],
+    ink: &Ink,
+    header: bool,
+    text: &gpui::WindowTextSystem,
+) -> (f32, f32) {
+    let (line, runs, _) = runs(spans, ink, header, None);
+    if line.is_empty() {
+        return (0.0, 0.0);
+    }
+    // One line: a hard break measures as a space (the same length).
+    let line: SharedString = line.replace('\n', " ").into();
+    let shaped = text.shape_line(line.clone(), px(TABLE_TEXT), &runs, None);
+    let x = |i: usize| f32::from(shaped.x_for_index(i));
+    let mut widest = 0.0f32;
+    let mut start = None;
+    for (i, ch) in line.char_indices().chain([(line.len(), ' ')]) {
+        match (ch.is_whitespace(), start) {
+            (true, Some(s)) => {
+                widest = widest.max(x(i) - x(s));
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    (f32::from(shaped.width), widest)
 }
 
 // ------------------------------------------------------------------ render
@@ -768,6 +913,8 @@ impl Workspace {
             hovered_link: self.docs.hovered_link(&path),
             doc: Rc::from(path.as_path()),
         };
+        measure_tables(&blocks, &ink, window.text_system());
+        let full_width = self.config.document_full_width;
         let column_probe = self.docs.column.clone();
         let base = path.parent().map(Path::to_path_buf);
         let mut counter = 0usize;
@@ -820,7 +967,7 @@ impl Workspace {
                             .flex_col()
                             .gap(px(14.0))
                             .w_full()
-                            .max_w(px(MAX_WIDTH))
+                            .when(!full_width, |d| d.max_w(px(MAX_WIDTH)))
                             .relative()
                             .child(crate::chrome::bounds_probe(column_probe))
                             .text_size(px(16.0))
@@ -832,13 +979,25 @@ impl Workspace {
                                     .text_size(px(12.0))
                                     .text_color(theme.text_faint)
                                     .child(format!(
-                                        "{} · r reloads · b toggles diagram backgrounds",
-                                        path.display()
+                                        "{} · r reloads · b toggles diagram backgrounds · w {}",
+                                        path.display(),
+                                        if full_width {
+                                            "page width"
+                                        } else {
+                                            "full width"
+                                        }
                                     )),
                             ),
                     ),
             )
             .into_any_element()
+    }
+
+    /// Switch documents between filling their pane and a page-like column.
+    pub fn toggle_document_width(&mut self, cx: &mut Context<Self>) {
+        self.config.document_full_width = !self.config.document_full_width;
+        self.save_config();
+        cx.notify();
     }
 
     /// Scrolling and reload keys for the shown document. True when handled.
@@ -858,6 +1017,10 @@ impl Workspace {
             "b" => {
                 md.toggle_diagram_background();
                 cx.notify();
+                return true;
+            }
+            "w" => {
+                self.toggle_document_width(cx);
                 return true;
             }
             _ => {}
@@ -1032,7 +1195,7 @@ fn render_block(
                     // Long lines scroll sideways rather than wrap or clip.
                     div()
                         .id(("doc-code", *counter))
-                        .overflow_x_scroll()
+                        .map(scroll_sideways)
                         .px(px(14.0))
                         .py(px(10.0))
                         .flex()
@@ -1110,8 +1273,16 @@ fn render_block(
                     )
             }))
             .into_any_element(),
-        Block::Table { aligns, head, rows } => {
-            let cols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
+        Block::Table {
+            aligns,
+            head,
+            rows,
+            measured,
+        } => {
+            let cols = table_columns(head, rows);
+            let measured = measured.borrow().clone().unwrap_or_default();
+            let widths = column_widths(&measured, cols, ink.column - 2.0);
+            let total: f32 = widths.iter().sum();
             let cell = |spans: &Vec<Span>,
                         col: usize,
                         header: bool,
@@ -1119,27 +1290,27 @@ fn render_block(
                         cx: &mut Context<Workspace>| {
                 let align = aligns.get(col).copied().unwrap_or(Alignment::None);
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.0))
+                    .w(px(widths[col]))
+                    .flex_shrink_0()
+                    .px(px(CELL_PAD))
                     .py(px(6.0))
-                    .flex()
+                    .when(col > 0, |d| d.border_l_1().border_color(ink.edge))
                     .map(|d| match align {
-                        Alignment::Right => d.justify_end(),
-                        Alignment::Center => d.justify_center(),
+                        Alignment::Right => d.text_right(),
+                        Alignment::Center => d.text_center(),
                         _ => d,
                     })
                     .child(paragraph(spans, ink, header, base, counter, cx))
             };
+            let empty = Vec::new();
             let head_row = div()
                 .flex()
                 .flex_row()
                 .border_b_1()
                 .border_color(ink.edge)
-                .children((0..cols).map(|c| {
-                    let empty = Vec::new();
-                    cell(head.get(c).unwrap_or(&empty), c, true, counter, cx)
-                }))
+                .children(
+                    (0..cols).map(|c| cell(head.get(c).unwrap_or(&empty), c, true, counter, cx)),
+                )
                 .into_any_element();
             let mut body = vec![head_row];
             for (r, row) in rows.iter().enumerate() {
@@ -1148,22 +1319,35 @@ fn render_block(
                         .flex()
                         .flex_row()
                         .when(r % 2 == 1, |d| d.bg(ink.code_bg))
-                        .children((0..cols).map(|c| {
-                            let empty = Vec::new();
-                            cell(row.get(c).unwrap_or(&empty), c, false, counter, cx)
-                        }))
+                        .when(r > 0, |d| d.border_t_1().border_color(ink.edge))
+                        .children(
+                            (0..cols)
+                                .map(|c| cell(row.get(c).unwrap_or(&empty), c, false, counter, cx)),
+                        )
                         .into_any_element(),
                 );
             }
+            *counter += 1;
+            // The table is laid out as wide as its columns need; when that is
+            // wider than the column it scrolls sideways as a whole.
             div()
+                .id(("doc-table", *counter))
+                .w_full()
                 .flex()
-                .flex_col()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(ink.edge)
-                .overflow_hidden()
-                .text_size(px(14.5))
-                .children(body)
+                .map(scroll_sideways)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(total + 2.0))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(ink.edge)
+                        .overflow_hidden()
+                        .text_size(px(TABLE_TEXT))
+                        .children(body),
+                )
                 .into_any_element()
         }
         Block::Rule => div().h(px(1.0)).my(px(6.0)).bg(ink.edge).into_any_element(),
@@ -1180,7 +1364,7 @@ fn render_block(
                     .w_full()
                     .flex()
                     .when(!overflows, |d| d.justify_center())
-                    .when(overflows, |d| d.overflow_x_scroll())
+                    .when(overflows, |d| d.map(scroll_sideways))
                     .cursor_pointer()
                     .child(
                         img(shown)
@@ -1253,7 +1437,10 @@ mod tests {
             panic!()
         };
         assert_eq!(start, &Some(1));
-        let Block::Table { aligns, head, rows } = &blocks[5] else {
+        let Block::Table {
+            aligns, head, rows, ..
+        } = &blocks[5]
+        else {
             panic!()
         };
         assert_eq!(aligns[1], Alignment::Right);
@@ -1343,6 +1530,72 @@ mod tests {
             panic!()
         };
         assert!(picture.is_err());
+    }
+
+    fn col(natural: f32, min: f32) -> ColumnWidth {
+        ColumnWidth { natural, min }
+    }
+
+    /// Columns are as wide as their content when the table fits, not shared
+    /// out evenly.
+    #[test]
+    fn a_table_that_fits_keeps_its_natural_widths() {
+        let w = column_widths(&[col(60.0, 40.0), col(300.0, 80.0)], 2, 800.0);
+        assert_eq!(w, [60.0, 300.0]);
+    }
+
+    /// Too wide: every column keeps its longest word, and the wrapping
+    /// columns share the rest, so the table fills the room exactly.
+    #[test]
+    fn a_wide_table_wraps_its_long_columns() {
+        let w = column_widths(&[col(60.0, 60.0), col(1000.0, 100.0)], 2, 500.0);
+        assert_eq!(w[0], 60.0, "a short column isn't squeezed");
+        assert!((w.iter().sum::<f32>() - 500.0).abs() < 0.01);
+        assert!(w[1] >= 100.0);
+    }
+
+    /// When even the words don't fit, the table is wider than the room (it
+    /// scrolls) rather than overlapping its columns.
+    /// An overflowing table scrolls with its prose columns at a readable
+    /// width, not wrapped a word to a line.
+    #[test]
+    fn an_overflowing_table_keeps_prose_readable() {
+        let w = column_widths(
+            &[col(340.0, 340.0), col(340.0, 340.0), col(900.0, 70.0)],
+            3,
+            600.0,
+        );
+        assert_eq!(w, [340.0, 340.0, COMFORT]);
+    }
+
+    /// A table a little too wide squeezes its prose columns below
+    /// comfortable before it scrolls.
+    #[test]
+    fn a_crowded_table_squeezes_before_it_scrolls() {
+        let w = column_widths(&[col(600.0, 80.0), col(600.0, 80.0)], 2, 400.0);
+        assert!((w.iter().sum::<f32>() - 400.0).abs() < 0.01);
+        assert!(w.iter().all(|w| (80.0..COMFORT).contains(w)));
+    }
+
+    #[test]
+    fn a_table_of_long_words_overflows() {
+        let w = column_widths(&[col(300.0, 300.0), col(400.0, 300.0)], 2, 400.0);
+        assert_eq!(w, [300.0, 300.0]);
+    }
+
+    /// Rows shorter than the header, and a table with no measurements yet,
+    /// still get a width for every column.
+    #[test]
+    fn every_column_gets_a_width() {
+        let blocks = parse("| a | b | c |\n|---|---|---|\n| 1 |\n", None, false, false);
+        let Block::Table { head, rows, .. } = &blocks[0] else {
+            panic!()
+        };
+        let cols = table_columns(head, rows);
+        assert_eq!(cols, 3);
+        let w = column_widths(&[], cols, 600.0);
+        assert_eq!(w.len(), 3);
+        assert!(w.iter().all(|&w| w > 0.0));
     }
 
     #[test]

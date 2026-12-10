@@ -265,13 +265,22 @@ on smoke.
       document or a link, send files (plugin panes), layout, passthrough
       (shell), pull requests. A program that asked for mouse reports gets the
       right-click instead; `Shift`+right-click still opens the menu.
-    * a document: open a document or link, layout, pull requests
+    * a document: full width / page width, open a document or link, layout,
+      pull requests
 
     A listing plugin with the `actions` capability adds its own items to its
     group, projects and sessions ("New VM", "Restart", "New session on this
     box"), run with an optional form (see the plugin guide).
   * In a document, the wheel scrolls, a click on an image opens the viewer, and
-    a click on a link opens it. A link under the pointer is underlined.
+    a click on a link opens it. A link under the pointer is underlined. `w`
+    switches documents between a page-like column and the pane's full width
+    (`document_full_width` in `gui.toml`).
+  * Tables are laid out from their content (`document.rs`, `column_widths`):
+    each column as wide as its longest cell when the table fits; else the
+    long columns wrap, never narrower than their longest word; and when even
+    that doesn't fit, the table keeps readable columns and scrolls sideways as
+    a whole (Shift+wheel or a sideways swipe; the plain wheel scrolls the
+    page).
 * **Drag and drop.** Dropping files on a plugin pane offers to send them, as a
   dropped-path paste does in the TUI. Dropping a `.md` file anywhere else opens
   it as a document tab.
