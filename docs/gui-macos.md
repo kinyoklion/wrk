@@ -78,6 +78,7 @@ Search.
 | Previous / next session | `Alt+<` / `Alt+>` | `⇧⌘[` / `⇧⌘]` | Safari, Terminal, iTerm |
 | Session 1–9 | — | `⌘1`…`⌘9` | Safari, Terminal, iTerm |
 | Open document | `Alt+m` | `⌘O` | convention |
+| Browse… (add-project dialog only) | `Ctrl+O` (GUI) | `⌘O` | convention; only while that dialog is up, so `Ctrl+O` reaches the pane elsewhere |
 | Toggle sidebar | `Alt+0` | `⌃⌘S` | Apple's Show/Hide Sidebar |
 | Focus sidebar / agent / shell | `Alt+1/2/3` | `⌥⌘1/2/3` | `⌘1–9` are taken by sessions; `⇧⌘3/4/5` are screenshots |
 | Toggle Split / Tabs | `Alt+t` | `⇧⌘T` | rule |
