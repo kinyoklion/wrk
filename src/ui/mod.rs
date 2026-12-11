@@ -1,6 +1,7 @@
 pub mod form;
 pub mod input;
 pub mod modal;
+pub mod plugins;
 pub mod projects;
 pub mod prompt;
 pub mod prs;
@@ -304,6 +305,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     frame.set_cursor_position(cursor);
                 }
             }
+            ModalState::Plugins(m) => m.render(area, frame.buffer_mut(), &theme),
             ModalState::ContextMenu(m) => m.render(area, frame.buffer_mut(), &theme),
         }
         return;
@@ -1048,6 +1050,8 @@ pub enum ModalState {
     PullRequests(prs::PrListModal),
     /// The list of files sessions sent here (`Alt+j`).
     ReceivedFiles(received::ReceivedListModal),
+    /// The list of plugin daemons (`Alt+k`).
+    Plugins(plugins::PluginListModal),
     /// A context menu (a right-click, or `m` in the sidebar).
     ContextMenu(crate::menu::ContextMenu),
 }
@@ -1069,6 +1073,7 @@ impl ModalState {
             | ModalState::ConfirmUnload(_)
             | ModalState::ConfirmQuit(_)
             | ModalState::Prompt(_)
+            | ModalState::Plugins(_)
             | ModalState::ContextMenu(_) => false,
         }
     }
@@ -1117,6 +1122,7 @@ impl ModalState {
             | ModalState::ConfirmUnload(_)
             | ModalState::ConfirmQuit(_)
             | ModalState::Prompt(_)
+            | ModalState::Plugins(_)
             | ModalState::ContextMenu(_) => false,
         }
     }

@@ -14,6 +14,7 @@ pub mod menu;
 pub mod notifications;
 pub mod pane;
 pub mod plugin;
+mod plugin_list;
 pub mod proc;
 pub mod prs;
 pub mod remote;
@@ -1050,6 +1051,8 @@ pub struct App {
     pub prs: prs::PrTracker,
     /// The files sessions sent here, newest first (the `Alt+j` list).
     pub received: transfer::received::ReceivedStore,
+    /// Plugins being restarted or stopped (the `Alt+k` list), one at a time each.
+    pub plugin_controls: HashMap<String, plugin::Control>,
 }
 
 impl App {
@@ -1120,6 +1123,7 @@ impl App {
             next_create_ticket: 1,
             prs,
             received,
+            plugin_controls: HashMap::new(),
         };
         app.plugin_names = app.settings.plugin_names();
         app.refresh_sidebar();
@@ -2222,6 +2226,12 @@ impl App {
                 self.finish_receive(&project, session_id, files);
             }
             plugin::PluginEvent::Sent { send, results, .. } => self.finish_send(send, results),
+            plugin::PluginEvent::Probed { plugin, status } => self.finish_probe(&plugin, status),
+            plugin::PluginEvent::Controlled {
+                plugin,
+                control,
+                result,
+            } => self.finish_control(&plugin, control, result),
         }
     }
 
@@ -4052,6 +4062,7 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         GlobalAction::SendFiles => app.open_send_files(),
         GlobalAction::PullRequests => app.open_pr_list(),
         GlobalAction::ReceivedFiles => app.open_received_list(),
+        GlobalAction::Plugins => app.open_plugin_list(),
         GlobalAction::OpenMarkdown => {
             if app.active_project_name.is_none() {
                 push_error(&mut app.error, "open markdown: open a project first".into());
@@ -4420,6 +4431,10 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         app.received_list_key(key, body);
         return Ok(());
     }
+    if matches!(app.modal, Some(ModalState::Plugins(_))) {
+        app.plugin_list_key(key);
+        return Ok(());
+    }
     if let Some(ModalState::ContextMenu(m)) = app.modal.as_mut() {
         if m.key(key) {
             let Some(ModalState::ContextMenu(m)) = app.modal.take() else {
@@ -4639,9 +4654,12 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             },
             _ => {}
         },
-        // Handled at the top, by `App::pr_list_key` / `received_list_key`.
-        ModalState::PullRequests(_) | ModalState::ReceivedFiles(_) | ModalState::ContextMenu(_) => {
-        }
+        // Handled at the top, by `App::pr_list_key` / `received_list_key` /
+        // `plugin_list_key`.
+        ModalState::PullRequests(_)
+        | ModalState::ReceivedFiles(_)
+        | ModalState::Plugins(_)
+        | ModalState::ContextMenu(_) => {}
         ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => match key.code {
             KeyCode::Esc => consumed_modal = Some(()),
             KeyCode::Up => m.select_prev(),

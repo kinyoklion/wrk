@@ -56,6 +56,8 @@ pub enum GlobalAction {
     PullRequests,
     /// List the files sessions sent to this machine.
     ReceivedFiles,
+    /// List the plugin daemons, to restart or stop one.
+    Plugins,
 }
 
 impl GlobalAction {
@@ -89,6 +91,7 @@ impl GlobalAction {
             Self::SendFiles => "Alt+p",
             Self::PullRequests => "Alt+g",
             Self::ReceivedFiles => "Alt+j",
+            Self::Plugins => "Alt+k",
         }
     }
 
@@ -121,6 +124,7 @@ impl GlobalAction {
         Self::SendFiles,
         Self::PullRequests,
         Self::ReceivedFiles,
+        Self::Plugins,
     ];
 }
 
@@ -378,6 +382,7 @@ fn action_name(a: GlobalAction) -> &'static str {
         GlobalAction::SendFiles => "send_files",
         GlobalAction::PullRequests => "pull_requests",
         GlobalAction::ReceivedFiles => "received_files",
+        GlobalAction::Plugins => "plugins",
     }
 }
 

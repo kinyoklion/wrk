@@ -80,6 +80,10 @@ pub enum MenuCommand {
     PullRequests,
     /// The received files list.
     ReceivedFiles,
+    /// The plugin list (their daemons).
+    Plugins,
+    /// Restart plugin `0`'s daemon.
+    RestartPlugin(String),
     /// Run a plugin's action on what it was listed on.
     Plugin {
         plugin: String,
@@ -313,6 +317,10 @@ impl App {
                         .hint("r")
                         .separated(),
                 );
+                items.push(MenuItem::new(
+                    "Restart plugin",
+                    MenuCommand::RestartPlugin(plugin.clone()),
+                ));
             }
             MenuTarget::Project(key) => {
                 let Some(project) = self.project(key) else {
@@ -341,6 +349,13 @@ impl App {
                     );
                 }
                 let mut tail = Vec::new();
+                // A listed project's plugin is restarted from its group heading.
+                if let (Some(plugin), None) = (&project.plugin, &project.remote) {
+                    tail.push(MenuItem::new(
+                        "Restart plugin",
+                        MenuCommand::RestartPlugin(plugin.clone()),
+                    ));
+                }
                 if loaded {
                     tail.push(MenuItem::new("Unload", MenuCommand::Unload).hint("u"));
                 }
@@ -506,6 +521,12 @@ impl App {
                     items.push(
                         MenuItem::new("Received files", MenuCommand::ReceivedFiles)
                             .hint(self.key_hint(GlobalAction::ReceivedFiles)),
+                    );
+                }
+                if !self.settings.plugin_names().is_empty() {
+                    items.push(
+                        MenuItem::new("Plugins", MenuCommand::Plugins)
+                            .hint(self.key_hint(GlobalAction::Plugins)),
                     );
                 }
             }
@@ -719,6 +740,10 @@ impl App {
             MenuCommand::Passthrough => self.toggle_shell_passthrough(),
             MenuCommand::PullRequests => self.open_pr_list(),
             MenuCommand::ReceivedFiles => self.open_received_list(),
+            MenuCommand::Plugins => self.open_plugin_list(),
+            MenuCommand::RestartPlugin(plugin) => {
+                self.control_plugin(&plugin, crate::plugin::Control::Restart);
+            }
             MenuCommand::Plugin {
                 plugin,
                 action,
@@ -911,7 +936,7 @@ mod tests {
         let app = app_with_listing(dir.path());
         assert_eq!(
             labels(&app, MenuTarget::Group("boxes".into())),
-            ["New in fakes…", "New VM…", "Refresh"]
+            ["New in fakes…", "New VM…", "Refresh", "Restart plugin"]
         );
         let project = labels(&app, MenuTarget::Project("boxes/b1".into()));
         assert_eq!(
