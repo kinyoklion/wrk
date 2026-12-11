@@ -14,6 +14,7 @@ mod keys;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menu;
+mod notify;
 mod overlay;
 mod panes;
 mod platform;

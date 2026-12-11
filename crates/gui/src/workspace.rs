@@ -20,12 +20,14 @@ use gpui::{
 };
 use ratatui::layout::Rect;
 use wrk::frontend::{self, Runtime};
+use wrk::notifications::DesktopEvent;
 use wrk::pane::Focus;
 use wrk::pane::terminal::PtyPane;
 use wrk::{App, Tab};
 
 use crate::config::{self, DEFAULT_FONT_SIZE, GuiConfig};
 use crate::document::DocCache;
+use crate::notify::Shown;
 use crate::overlay::ImageView;
 use crate::terminal::CellMetrics;
 use crate::theme::{Panel, Theme, UI_FONT};
@@ -128,6 +130,8 @@ pub struct Workspace {
     /// Pixel scroll not yet a whole line, per terminal.
     pub wheel_rest: f32,
     clipboard_rx: Receiver<(String, bool)>,
+    /// Banners as desktop notifications while the window isn't focused.
+    notifier: crate::notify::DesktopNotifier,
     background: Option<WindowBackgroundAppearance>,
     /// The window blur radius last set (macOS draws the blur itself).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -231,6 +235,7 @@ impl Workspace {
             image_view: None,
             wheel_rest: 0.0,
             clipboard_rx,
+            notifier: crate::notify::DesktopNotifier::start(),
             background: None,
             blur_applied: None,
             menu_signature: None,
@@ -270,6 +275,10 @@ impl Workspace {
         let mut changed = self.runtime.after_draw(&mut self.app, self.body);
         Runtime::after_input(&mut self.app, self.body);
 
+        if self.notify_desktop(window, cx) {
+            changed = true;
+        }
+
         while let Ok((text, primary)) = self.clipboard_rx.try_recv() {
             let item = ClipboardItem::new_string(text);
             if primary {
@@ -305,6 +314,47 @@ impl Workspace {
             self.last_repaint = Instant::now();
             cx.notify();
         }
+    }
+
+    /// Pass banners posted while the window isn't focused on to the desktop,
+    /// and take down the ones that came down; act on any activated (raise the
+    /// window and open what the banner points at). Returns whether anything
+    /// was opened.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn notify_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        for event in frontend::desktop_events(&mut self.app) {
+            match event {
+                DesktopEvent::Posted {
+                    id,
+                    title,
+                    body,
+                    ttl,
+                } => {
+                    if !window.is_window_active() {
+                        self.notifier.show(Shown {
+                            id,
+                            title,
+                            body,
+                            ttl,
+                        });
+                    }
+                }
+                DesktopEvent::Withdrawn(id) => self.notifier.withdraw(id),
+            }
+        }
+        let mut opened = false;
+        for id in self.notifier.activated() {
+            // One whose banner already came down (macOS can't withdraw it)
+            // has nothing to open, so it doesn't raise the window either.
+            if frontend::open_notification_id(&mut self.app, id, self.body) {
+                opened = true;
+                // On macOS the window only comes forward with its app.
+                #[cfg(target_os = "macos")]
+                cx.activate(true);
+                window.activate_window();
+            }
+        }
+        opened
     }
 
     /// Remembers the window's size and position for the next launch (not

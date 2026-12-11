@@ -3,6 +3,13 @@
 //! screen's top row (over the pane borders, so nothing resizes) until it's
 //! opened, dismissed, or its `ttl` runs out; opening one shows what it points
 //! at (a session, a project, or a widget).
+//!
+//! Each frontend may also show them as desktop notifications while wrk isn't
+//! focused (`[notifications] desktop`): the list records what was posted and
+//! what was taken down as [`DesktopEvent`]s, which the frontend drains
+//! ([`Notifications::take_desktop_events`]) and passes on — the TUI as the
+//! terminal's own notification sequences ([`crate::desktop`]), the window
+//! through the platform's notification service.
 
 use std::time::{Duration, Instant};
 
@@ -53,17 +60,43 @@ impl Notification {
     }
 }
 
+/// What a desktop notification should follow: a banner went up, or came
+/// down (opened, dismissed, expired, or pushed out of the queue).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopEvent {
+    Posted {
+        id: u64,
+        title: String,
+        body: Option<String>,
+        /// The banner's `ttl`, for a notification that can expire with it.
+        ttl: Option<Duration>,
+    },
+    Withdrawn(u64),
+}
+
+/// Events kept for a frontend that never drains them (tests, a frontend with
+/// desktop notifications off) before the oldest are dropped.
+const MAX_DESKTOP_EVENTS: usize = 200;
+
 /// The posted notifications, oldest first.
 #[derive(Debug, Default)]
 pub struct Notifications {
     list: Vec<Notification>,
     next_id: u64,
+    desktop: Vec<DesktopEvent>,
 }
 
 impl Notifications {
     /// Queue a notification; returns its id (for `dismiss`).
     pub fn push(&mut self, req: BannerRequest, now: Instant) -> u64 {
         self.next_id += 1;
+        let ttl = req.ttl.map(Duration::from_secs);
+        self.record(DesktopEvent::Posted {
+            id: self.next_id,
+            title: req.title.clone(),
+            body: req.body.clone().filter(|b| !b.trim().is_empty()),
+            ttl,
+        });
         let target = match (req.session, req.project, req.widget) {
             (Some(s), _, _) => NotifyTarget::Session(s),
             (None, Some(p), _) => NotifyTarget::Project(p),
@@ -75,12 +108,25 @@ impl Notifications {
             title: req.title,
             body: req.body,
             target,
-            expires: req.ttl.map(|secs| now + Duration::from_secs(secs)),
+            expires: ttl.map(|ttl| now + ttl),
         });
         if self.list.len() > MAX_QUEUED {
-            self.list.remove(0);
+            let dropped = self.list.remove(0);
+            self.record(DesktopEvent::Withdrawn(dropped.id));
         }
         self.next_id
+    }
+
+    fn record(&mut self, event: DesktopEvent) {
+        self.desktop.push(event);
+        if self.desktop.len() > MAX_DESKTOP_EVENTS {
+            self.desktop.remove(0);
+        }
+    }
+
+    /// What was posted and taken down since the last call, in order.
+    pub fn take_desktop_events(&mut self) -> Vec<DesktopEvent> {
+        std::mem::take(&mut self.desktop)
     }
 
     /// The one on screen.
@@ -98,19 +144,33 @@ impl Notifications {
 
     /// Take the one on screen (to open or dismiss it); the next newest shows.
     pub fn pop_newest(&mut self) -> Option<Notification> {
-        self.list.pop()
+        let n = self.list.pop()?;
+        self.record(DesktopEvent::Withdrawn(n.id));
+        Some(n)
+    }
+
+    /// Take notification `id` out of the queue (to open it), wherever it is.
+    pub fn take(&mut self, id: u64) -> Option<Notification> {
+        let at = self.list.iter().position(|n| n.id == id)?;
+        let n = self.list.remove(at);
+        self.record(DesktopEvent::Withdrawn(id));
+        Some(n)
     }
 
     /// Remove notification `id`; returns whether it was still queued.
     pub fn dismiss(&mut self, id: u64) -> bool {
-        let before = self.list.len();
-        self.list.retain(|n| n.id != id);
-        self.list.len() != before
+        self.take(id).is_some()
     }
 
     /// Drop the notifications whose `ttl` has run out.
     pub fn expire(&mut self, now: Instant) {
-        self.list.retain(|n| n.expires.is_none_or(|t| t > now));
+        let (gone, kept) = std::mem::take(&mut self.list)
+            .into_iter()
+            .partition(|n| n.expires.is_some_and(|t| t <= now));
+        self.list = kept;
+        for n in gone {
+            self.record(DesktopEvent::Withdrawn(n.id));
+        }
     }
 }
 
@@ -204,6 +264,78 @@ mod tests {
         }
         assert_eq!(n.len(), MAX_QUEUED);
         assert_eq!(n.newest().unwrap().title, format!("n{}", MAX_QUEUED + 4));
+    }
+
+    #[test]
+    fn desktop_events_follow_posting_and_taking_down() {
+        let now = Instant::now();
+        let mut n = Notifications::default();
+        let a = n.push(
+            BannerRequest {
+                body: Some("all green".into()),
+                ttl: Some(30),
+                ..req("CI")
+            },
+            now,
+        );
+        let b = n.push(
+            BannerRequest {
+                body: Some("  ".into()),
+                ..req("waiting")
+            },
+            now,
+        );
+        let c = n.push(req("third"), now);
+        let d = n.push(req("fourth"), now);
+        assert_eq!(
+            n.take_desktop_events()[..2],
+            [
+                DesktopEvent::Posted {
+                    id: a,
+                    title: "CI".into(),
+                    body: Some("all green".into()),
+                    ttl: Some(Duration::from_secs(30)),
+                },
+                DesktopEvent::Posted {
+                    id: b,
+                    title: "waiting".into(),
+                    body: None,
+                    ttl: None,
+                },
+            ]
+        );
+        assert!(n.take_desktop_events().is_empty(), "drained");
+
+        // Opened, dismissed, taken, expired: each withdraws its own.
+        assert_eq!(n.pop_newest().unwrap().id, d);
+        assert!(n.dismiss(b));
+        assert_eq!(n.take(c).unwrap().id, c);
+        assert!(n.take(c).is_none());
+        n.expire(now + Duration::from_secs(30));
+        assert!(n.is_empty());
+        assert_eq!(
+            n.take_desktop_events(),
+            [
+                DesktopEvent::Withdrawn(d),
+                DesktopEvent::Withdrawn(b),
+                DesktopEvent::Withdrawn(c),
+                DesktopEvent::Withdrawn(a),
+            ]
+        );
+    }
+
+    #[test]
+    fn undrained_desktop_events_are_bounded() {
+        let now = Instant::now();
+        let mut n = Notifications::default();
+        for i in 0..MAX_DESKTOP_EVENTS + 10 {
+            n.push(req(&format!("n{i}")), now);
+        }
+        let events = n.take_desktop_events();
+        assert_eq!(events.len(), MAX_DESKTOP_EVENTS);
+        // The queue's own overflow withdraws the oldest banner too.
+        let last = (MAX_DESKTOP_EVENTS + 10 - MAX_QUEUED) as u64;
+        assert_eq!(events.last(), Some(&DesktopEvent::Withdrawn(last)));
     }
 
     #[test]

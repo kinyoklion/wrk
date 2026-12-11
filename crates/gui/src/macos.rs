@@ -125,6 +125,29 @@ pub fn set_app_name(name: &str) {
     }
 }
 
+/// The main bundle's identifier (`CFBundleIdentifier`), or `None` for an
+/// unbundled binary such as a source install.
+pub fn bundle_identifier() -> Option<String> {
+    unsafe {
+        let bundle: id = msg_send![class!(NSBundle), mainBundle];
+        if bundle == nil {
+            return None;
+        }
+        let ident: id = msg_send![bundle, bundleIdentifier];
+        if ident == nil {
+            return None;
+        }
+        let utf8 = ident.UTF8String();
+        if utf8.is_null() {
+            return None;
+        }
+        let ident = std::ffi::CStr::from_ptr(utf8)
+            .to_string_lossy()
+            .into_owned();
+        (!ident.is_empty()).then_some(ident)
+    }
+}
+
 /// Before the window opens: no AppKit window tabs (View → Show Tab Bar). wrk
 /// has one window and its own tabs.
 pub fn disable_window_tabbing() {

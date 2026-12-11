@@ -81,6 +81,41 @@ pub struct Settings {
     /// Tracking the pull requests sessions open (`[prs]`).
     #[serde(default)]
     pub prs: PrsConfig,
+    /// Notification banners as desktop notifications (`[notifications]`).
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
+}
+
+/// `[notifications]`: showing notification banners as desktop notifications
+/// too, while wrk isn't focused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    /// Show them (default `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<bool>,
+    /// The TUI's notification sequence: `"auto"` (the default: picked from
+    /// `TERM`/`TERM_PROGRAM`), `"osc9"`, `"osc777"` or `"kitty"` (OSC 99).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+}
+
+impl NotificationsConfig {
+    pub fn desktop(&self) -> bool {
+        self.desktop.unwrap_or(true)
+    }
+
+    /// Settings that don't parse, for a startup warning.
+    pub fn warnings(&self) -> Vec<String> {
+        match self.terminal.as_deref() {
+            Some(t) if crate::desktop::TerminalProtocol::from_setting(t).is_none() => {
+                vec![format!(
+                    "[notifications] terminal: can't read '{t}' (use \"auto\", \"osc9\", \"osc777\" or \"kitty\")"
+                )]
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// `[prs]`: tracking the pull requests sessions open.
@@ -185,6 +220,7 @@ impl Default for Settings {
             widget: BTreeMap::new(),
             transfer: TransferConfig::default(),
             prs: PrsConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -973,6 +1009,19 @@ mod tests {
     }
 
     // --- Pull requests ---
+
+    #[test]
+    fn notifications_settings_default_and_parse() {
+        let s = Settings::default();
+        assert!(s.notifications.desktop());
+        assert!(s.notifications.warnings().is_empty());
+        let s: Settings =
+            toml::from_str("[notifications]\ndesktop = false\nterminal = \"kitty\"\n").unwrap();
+        assert!(!s.notifications.desktop());
+        assert!(s.notifications.warnings().is_empty());
+        let s: Settings = toml::from_str("[notifications]\nterminal = \"bell\"\n").unwrap();
+        assert_eq!(s.notifications.warnings().len(), 1);
+    }
 
     #[test]
     fn prs_settings_default_and_parse() {

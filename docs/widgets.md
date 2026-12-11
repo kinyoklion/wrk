@@ -66,6 +66,36 @@ own. If several are queued, the newest shows, with a `+N` count.
 "$WRK_BIN" api banner "CI passed on #12" --body "ready to merge" --session "$WRK_TAB"
 ```
 
+### On the desktop
+
+While wrk isn't focused, a banner is also shown as a desktop notification:
+its title, and its body when it has one. Nothing changes for whoever posts it.
+Turn it off with `desktop = false` under `[notifications]` in `settings.toml`.
+
+- **wrk-gui**, while its window isn't focused, uses the platform's own
+  notifications: freedesktop notifications over D-Bus on Linux, the
+  notification center on macOS. Clicking one raises the window and opens the
+  banner's target, as opening the banner does, and takes the banner down. On
+  Linux a `--ttl` is the notification's timeout and a banner taken down in wrk
+  (opened, dismissed, expired) closes its notification; macOS can do neither,
+  so a click on one whose banner is already gone does nothing. (Under Wayland
+  the compositor decides whether the window may come to the front; it may
+  only mark it as wanting attention.) On macOS a notification is posted as
+  the app that runs wrk-gui, so it needs wrk-gui to run from an app bundle:
+  an unbundled one (a source install) shows none rather than pose as another
+  app.
+- **The TUI** can only tell it's in the background when the terminal reports
+  focus (wrk asks for focus reports, `CSI ? 1004 h`; inside tmux, set
+  `focus-events on`). While the terminal reports it lost focus, wrk writes the
+  terminal's own notification sequence, so it works over SSH too. Which one is
+  `[notifications] terminal`: `"auto"` (the default) picks kitty's `OSC 99`
+  under kitty, `OSC 9` under iTerm2, and `OSC 777` (foot, Ghostty, WezTerm,
+  urxvt, …) otherwise; set `"osc9"`, `"osc777"` or `"kitty"` to choose. Only
+  kitty's can expire with a `--ttl` and be taken down again. Inside tmux the
+  sequence is passed through (`set -g allow-passthrough on`). Clicking it
+  brings the terminal forward, where the terminal does that; the banner is
+  still up in wrk.
+
 Two lighter-weight commands also work from a widget (see the README):
 `wrk notify <message>` shows a one-line message in the status bar, with
 nothing to click, and `wrk confirm <question>` asks the user yes or no and

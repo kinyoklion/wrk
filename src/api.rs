@@ -406,6 +406,21 @@ impl App {
         let Some(n) = self.notifications.pop_newest() else {
             return false;
         };
+        self.act_on_notification(&n, body);
+        true
+    }
+
+    /// Act on notification `id` (its desktop notification was clicked), as
+    /// `open_notification` does. False when it's no longer up.
+    pub(crate) fn open_notification_id(&mut self, id: u64, body: Rect) -> bool {
+        let Some(n) = self.notifications.take(id) else {
+            return false;
+        };
+        self.act_on_notification(&n, body);
+        true
+    }
+
+    fn act_on_notification(&mut self, n: &crate::notifications::Notification, body: Rect) {
         let result = match &n.target {
             NotifyTarget::Session(id) => self
                 .resolve_session(id)
@@ -423,7 +438,6 @@ impl App {
         if let Err(e) = result {
             push_error(&mut self.error, format!("notification: {e}"));
         }
-        true
     }
 }
 
@@ -909,6 +923,51 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_desktop_notification_opens_its_own_banner_and_follows_the_setting() {
+        use crate::notifications::DesktopEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = open_app(dir.path());
+        let banner = |title: &str, session: Option<&str>| {
+            Request::Banner(BannerRequest {
+                title: title.into(),
+                body: Some("done".into()),
+                session: session.map(String::from),
+                project: None,
+                widget: None,
+                ttl: None,
+            })
+        };
+        let older = api(&mut app, banner("older", Some("t-side"))).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let newer = api(&mut app, banner("newer", None)).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            crate::frontend::desktop_events(&mut app).len(),
+            2,
+            "both posted"
+        );
+
+        // Clicking the older one's desktop notification opens *its* target,
+        // not the newest banner's, and takes only it down.
+        assert!(app.open_notification_id(older, BODY));
+        assert_eq!(app.sessions["p"].active_tab, 1);
+        assert_eq!(app.notifications.newest().unwrap().id, newer);
+        assert_eq!(app.notifications.len(), 1);
+        assert!(!app.open_notification_id(older, BODY), "already down");
+        assert_eq!(
+            crate::frontend::desktop_events(&mut app),
+            [DesktopEvent::Withdrawn(older)]
+        );
+
+        // With `[notifications] desktop = false` the frontends hear nothing.
+        app.settings.notifications.desktop = Some(false);
+        api(&mut app, banner("quiet", None)).unwrap();
+        assert!(crate::frontend::desktop_events(&mut app).is_empty());
     }
 
     #[test]
