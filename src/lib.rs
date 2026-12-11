@@ -7,6 +7,7 @@
 //! [`frontend`] and draws it with GPUI.
 
 pub mod api;
+pub mod desktop;
 pub mod frontend;
 pub mod ipc;
 pub mod keymap;
@@ -35,9 +36,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton,
-    MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -1072,7 +1074,13 @@ impl App {
             push_error(&mut error, w);
         }
         let (prs, prs_warning) = prs::PrTracker::new(&settings.prs);
-        for w in settings.prs.warnings().into_iter().chain(prs_warning) {
+        for w in settings
+            .prs
+            .warnings()
+            .into_iter()
+            .chain(prs_warning)
+            .chain(settings.notifications.warnings())
+        {
             push_error(&mut error, w);
         }
         let received = transfer::received::ReceivedStore::load().unwrap_or_else(|e| {
@@ -3367,6 +3375,15 @@ fn run_tui() -> Result<()> {
         EnableBracketedPaste,
     )
     .context("entering alternate screen")?;
+    // Focus reports tell wrk when the terminal is in the background, which is
+    // when a banner is also sent as a desktop notification (`desktop`).
+    let notifier = app.settings.notifications.desktop().then(|| {
+        execute!(stdout, EnableFocusChange).ok();
+        desktop::TerminalNotifier::new(
+            desktop::TerminalProtocol::resolve(app.settings.notifications.terminal.as_deref()),
+            std::env::var_os("TMUX").is_some(),
+        )
+    });
     // Detect the terminal's graphics protocol for markdown image tabs. Must run
     // after entering the alternate screen (per ratatui-image) and before the
     // event loop; failure leaves `picker` None so images show placeholders.
@@ -3408,10 +3425,13 @@ fn run_tui() -> Result<()> {
         app.autostart_widgets(body_rect(size.into()));
     }
 
-    let res = event_loop(&mut terminal, &mut app, &runtime);
+    let res = event_loop(&mut terminal, &mut app, &runtime, notifier);
 
     disable_raw_mode().ok();
     let mut stdout = io::stdout();
+    if app.settings.notifications.desktop() {
+        execute!(stdout, DisableFocusChange).ok();
+    }
     if pushed_kbd_flags {
         execute!(stdout, PopKeyboardEnhancementFlags).ok();
     }
@@ -3467,6 +3487,7 @@ fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     runtime: &frontend::Runtime,
+    mut notifier: Option<desktop::TerminalNotifier>,
 ) -> Result<()> {
     while !app.should_quit {
         frontend::Runtime::before_draw(app);
@@ -3503,7 +3524,17 @@ fn event_loop(
                 Event::Resize(_, _) => {
                     // Next loop iteration re-resizes.
                 }
+                Event::FocusGained => notifier.iter_mut().for_each(|n| n.set_focused(true)),
+                Event::FocusLost => notifier.iter_mut().for_each(|n| n.set_focused(false)),
                 _ => {}
+            }
+        }
+
+        // Banners posted or taken down while the terminal is in the
+        // background, as its own notification sequences.
+        if let Some(n) = notifier.as_mut() {
+            for seq in n.sequences(frontend::desktop_events(app)) {
+                write_to_host(&seq);
             }
         }
 

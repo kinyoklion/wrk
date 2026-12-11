@@ -77,7 +77,8 @@ Linux-first, native rendering (via your terminal), built on
 - **Widgets & notifications** — summon any terminal program (an `fzf` script,
   a TUI) into a floating overlay with `Alt+e`. It drives wrk through `wrk api`:
   list sessions, type into one, switch to one. Anything running in wrk can post
-  a notification banner that opens its session when clicked. See
+  a notification banner that opens its session when clicked, shown as a
+  desktop notification too while wrk isn't focused. See
   [docs/widgets.md](docs/widgets.md) and the GitHub pull-request widget in
   [examples/widgets](examples/widgets/github-prs.sh).
 - **Files to and from remote sessions** — an agent in a plugin's session (a VM,
@@ -586,6 +587,12 @@ received_files           = "Alt+j"   # the files sessions sent you
 enabled = true   # record and show them
 poll    = "5m"   # how often open PRs' status is asked of `gh`
 keep    = "90d"  # how long a merged or closed PR is kept (s, m, h, d, w)
+
+# Notification banners as desktop notifications too, while wrk isn't focused
+# (see docs/widgets.md). The TUI needs a terminal that reports focus.
+[notifications]
+desktop  = true
+terminal = "auto"  # the TUI's sequence: "auto", "osc9", "osc777" or "kitty"
 
 # Files sent from plugin sessions are saved in <dir>/<project>/ (a listed
 # project's is <dir>/<plugin>/<id>/). One sent again replaces the earlier copy.

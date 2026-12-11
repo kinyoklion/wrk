@@ -302,6 +302,25 @@ pub fn open_notification(app: &mut App, body: Rect) -> bool {
     app.open_notification(body)
 }
 
+/// Show what notification `id` points at and dismiss it, as opening its
+/// banner does (its desktop notification was clicked). False when it is no
+/// longer up.
+pub fn open_notification_id(app: &mut App, id: u64, body: Rect) -> bool {
+    app.open_notification_id(id, body)
+}
+
+/// What desktop notifications should follow since the last call: banners
+/// posted and taken down. Empty while `[notifications] desktop` is off, so a
+/// frontend can pass everything it gets on.
+pub fn desktop_events(app: &mut App) -> Vec<crate::notifications::DesktopEvent> {
+    let events = app.notifications.take_desktop_events();
+    if app.settings.notifications.desktop() {
+        events
+    } else {
+        Vec::new()
+    }
+}
+
 /// Open the pull-request list (`Alt+g`).
 pub fn open_pr_list(app: &mut App) {
     app.open_pr_list();
