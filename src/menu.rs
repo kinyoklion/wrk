@@ -1006,7 +1006,7 @@ mod tests {
         let target = MenuTarget::Group("boxes".into());
         assert_eq!(
             labels(&app, target.clone()),
-            ["New in fakes…", "Sign in…", "Refresh"]
+            ["New in fakes…", "Sign in…", "Refresh", "Restart plugin"]
         );
         // The last good listing's projects keep their actions.
         assert!(labels(&app, MenuTarget::Project("boxes/b1".into())).contains(&"Restart".into()));
@@ -1024,7 +1024,7 @@ mod tests {
         assert!(app.remote.group("boxes").unwrap().error.is_none());
         assert_eq!(
             labels(&app, target),
-            ["New in fakes…", "New VM…", "Refresh"]
+            ["New in fakes…", "New VM…", "Refresh", "Restart plugin"]
         );
     }
 

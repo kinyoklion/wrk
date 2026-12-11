@@ -92,7 +92,9 @@ pub enum Request {
     },
     /// The command that copies one file of an [`Offer`] to its stdout
     /// ([`TransferResponse`]), for a file the person accepted. `session_id`
-    /// is the session of the tab the offer named. Only sent with `fetch`.
+    /// is the session of the tab the offer named, or for an offer from a
+    /// project's shell the session the shell was attached for (if any). Only
+    /// sent with `fetch`.
     Fetch {
         project: ProjectPayload,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +103,27 @@ pub enum Request {
         offer: String,
         /// The file's [`OfferedFile::name`].
         file: String,
+    },
+    /// wrk is done with [`Offer`] `offer`: how it ended, and for a received
+    /// one what became of each file. Sent once per offer that names a tab or
+    /// project of this plugin, after the last `fetch`. `project` and
+    /// `session_id` are as on the offer's `fetch`es. The reply body is
+    /// ignored, and so is an error reply, so a plugin that doesn't know this
+    /// request changes nothing. Only sent with `fetch`.
+    OfferEnded {
+        project: ProjectPayload,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        /// The offer's [`Offer::offer`].
+        offer: String,
+        outcome: OfferOutcome,
+        /// Why wrk refused the offer (with [`OfferOutcome::Refused`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// Each offered file's result (with [`OfferOutcome::Received`]), in
+        /// the offer's order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<OfferedResult>,
     },
     /// The command that stores a local file in session `session_id`
     /// ([`TransferResponse`]). wrk writes the file's `size` bytes to the
@@ -557,15 +580,66 @@ pub struct OfferedFile {
 /// Files a session offers to send to wrk. A plugin with the `fetch`
 /// capability pushes one as a line on `wrk_sock` (see [`Offer::line`]), like a
 /// status line; wrk sends no reply. wrk shows the files and their sizes, and
-/// if the person accepts, sends a `fetch` for each one.
+/// if the person accepts, sends a `fetch` for each one. However it ends, wrk
+/// then sends one [`Request::OfferEnded`].
+///
+/// An offer comes from an agent tab (`tab`) or from a project's shell pane
+/// (`project`): exactly one of the two. wrk refuses one naming both or
+/// neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Offer {
-    /// The tab (`wrk_tab`) whose session offers them.
+    /// The tab (`wrk_tab`) whose session offers them. Empty for an offer from
+    /// a shell pane.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub tab: String,
+    /// The project (its key: the `project.name` of the shell's attach, which
+    /// is also the shell pane's `WRK_PROJECT`) whose remote shell pane offers
+    /// them. Empty for an offer from a tab.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub project: String,
     /// The plugin's id for this offer, sent back on each `fetch`.
     pub offer: String,
     pub files: Vec<OfferedFile>,
+    /// How long the person has to answer, in seconds from when wrk reads the
+    /// offer. Once it passes, wrk takes the prompt down and sends
+    /// `offer_ended` with [`OfferOutcome::Expired`]. `None`: the prompt
+    /// waits for an answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<u64>,
+}
+
+/// How an [`Offer`] ended, in [`Request::OfferEnded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OfferOutcome {
+    /// The person accepted, and every accepted file's `fetch` has finished,
+    /// whether it worked or not (see [`OfferedResult`]).
+    Received,
+    /// The person declined.
+    Declined,
+    /// Nobody answered within the offer's `expires_in`.
+    Expired,
+    /// wrk wouldn't ask (a bad file name, a tab that isn't open, …); the
+    /// request's `error` says why.
+    Refused,
+}
+
+/// What became of one file of a received [`Offer`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OfferedResult {
+    /// The file's [`OfferedFile::name`].
+    pub name: String,
+    /// Where it was saved on wrk's machine. `None` when it wasn't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Whether it was opened as a document.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
+    /// Why it wasn't saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl Offer {
@@ -1072,6 +1146,7 @@ mod tests {
         let offer = Offer {
             tab: "tab3".into(),
             offer: "o-7".into(),
+            expires_in: Some(60),
             files: vec![
                 OfferedFile {
                     name: "report.md".into(),
@@ -1084,13 +1159,69 @@ mod tests {
                     open: false,
                 },
             ],
+            ..Default::default()
         };
         let line: serde_json::Value = serde_json::from_str(&offer.line()).unwrap();
         assert_eq!(line["cmd"], "offer");
         assert_eq!(line["tab"], "tab3");
         assert_eq!(line["files"][0]["open"], true);
         assert!(line["files"][1].get("open").is_none(), "false is left out");
+        assert!(
+            line.get("project").is_none(),
+            "an empty project is left out"
+        );
+        assert_eq!(line["expires_in"], 60);
         assert_eq!(serde_json::from_value::<Offer>(line).unwrap(), offer);
+
+        // From a shell pane: `project` in place of `tab`; an older offer
+        // without either new field still reads.
+        let shell: Offer = serde_json::from_str(
+            r#"{"cmd":"offer","project":"termag/box-1","offer":"o-8","files":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(shell.tab, "");
+        assert_eq!(shell.project, "termag/box-1");
+        assert_eq!(shell.expires_in, None);
+    }
+
+    #[test]
+    fn offer_ended_matches_the_documented_line() {
+        let line = r#"{"method":"offer_ended","project":{"name":"termag/box-1","path":"/home/me","config":{"box":"box-1"}},"session_id":"p1/main","offer":"o-17","outcome":"received","files":[{"name":"report.md","path":"/home/me/Downloads/wrk/termag/box-1/report.md","opened":true},{"name":"img/chart.png","error":"only 12 KB of the 47 KB it offered arrived"}]}"#;
+        let request: Request = serde_json::from_str(line).unwrap();
+        let Request::OfferEnded {
+            outcome,
+            files,
+            error,
+            ..
+        } = &request
+        else {
+            panic!("{request:?}");
+        };
+        assert_eq!(*outcome, OfferOutcome::Received);
+        assert_eq!(*error, None);
+        assert!(files[0].opened && files[0].error.is_none());
+        assert_eq!(files[1].path, None);
+        let back: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            back,
+            serde_json::from_str::<serde_json::Value>(line).unwrap()
+        );
+
+        let refused = Request::OfferEnded {
+            project: project(),
+            session_id: None,
+            offer: "o-1".into(),
+            outcome: OfferOutcome::Refused,
+            error: Some("a file has no name".into()),
+            files: Vec::new(),
+        };
+        let json = serde_json::to_value(&refused).unwrap();
+        assert_eq!(json["outcome"], "refused");
+        assert!(json.get("files").is_none() && json.get("session_id").is_none());
+        for outcome in ["declined", "expired"] {
+            let parsed: OfferOutcome = serde_json::from_value(outcome.into()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), outcome);
+        }
     }
 
     #[test]

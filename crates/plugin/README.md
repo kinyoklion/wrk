@@ -120,7 +120,7 @@ capabilities you advertise in `hello`.
 | `remove` | lets `d` remove one of your listed projects or sessions, with a form you describe (`remove_form`, then `remove`) | `d` on them says to remove them in your plugin |
 | `close_listed` | closing one of your listed tabs (`Alt+w`) sends `close` and drops the tab: you end the session | closing a listed tab only detaches its pane, and the tab stays |
 | `close_form` | with `close_listed`: closing one of your listed tabs first asks you for a confirmation (`close_form`), and sends `close` with `values` only if the user confirms | `close` goes straight out, with no `values` |
-| `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does), takes the file offers you push there, and sends `fetch` for each file the user accepts | your sessions can't send files to wrk |
+| `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does) and `wrk_sock` to shell ones, takes the file offers you push there, sends `fetch` for each file the user accepts, and `offer_ended` when each offer is done | your sessions can't send files to wrk |
 | `put` | lets the user send local files into one of your panes' sessions (by dropping them on the pane, or `Alt+p`), with a `put` per file | files dropped on your panes are pasted as text |
 | `prs` | sends `list_prs` alongside `list_projects`, and shows the pull requests your sessions opened in the sidebar and its pull request list (`Alt+g`) | only PRs opened by local sessions are shown |
 | `actions` | offers the `actions` your listing attaches to your group, projects and sessions in their context menus, and runs them with `action_form` / `action` | any `actions` in your listing are ignored |
@@ -148,7 +148,7 @@ Request fields:
 | `session_id` | The session this tab recorded last time, or absent. |
 | `fresh` | `true` only when the user picked **New session** in the picker. |
 | `name` | The tab's display name, as a hint for naming a new session. |
-| `wrk_sock`, `wrk_tab` | Only with the `status` or `fetch` capability, and only for agent tabs. See Status and Files. |
+| `wrk_sock`, `wrk_tab` | For agent tabs, only with the `status` or `fetch` capability. A shell attach gets `wrk_sock` (but no `wrk_tab`) with `fetch`, so its shell can offer files too. See Status and Files. |
 
 What `session_id` and `fresh` together ask for:
 
@@ -472,9 +472,31 @@ accepted it. Write the file's bytes to stdout:
 {"ok":true,"command":["ssh","box-17","boxctl","offered","o-17","img/chart.png"]}
 ```
 
-`session_id` is the session of the tab you named in the offer. wrk writes the
-output to `<transfer dir>/<project>/<file>`, replacing a file there only once
-the command succeeded and exactly the offered `size` arrived.
+`session_id` is the session of the tab you named in the offer, or for an offer
+from a shell the session that shell was attached for (absent when there is
+none). wrk writes the output to `<transfer dir>/<project>/<file>`, replacing a
+file there only once the command succeeded and exactly the offered `size`
+arrived.
+
+Once wrk is done with an offer, however it ended, it sends `offer_ended`, once
+per offer (see Files for when). `project`, `session_id` and `offer` are as on
+the offer's `fetch`es:
+
+```json
+{"method":"offer_ended","project":{"name":"boxes/i-0abc","path":"/home/me","config":{"box":"i-0abc"}},"session_id":"p1/fix","offer":"o-17","outcome":"received","files":[{"name":"report.md","path":"/home/me/Downloads/wrk/boxes/i-0abc/report.md","opened":true},{"name":"img/chart.png","error":"only 12 KB of the 47 KB it offered arrived"}]}
+```
+```json
+{"ok":true}
+```
+
+| field | meaning |
+|---|---|
+| `outcome` | `received`: the user accepted, and every file's `fetch` has finished, whether it worked or not. `declined`: the user said no. `expired`: nobody answered within the offer's `expires_in`. `refused`: wrk wouldn't ask (a bad name, a tab that isn't open, …). |
+| `error` | why wrk refused it (`refused` only) |
+| `files` | `received` only: each offered file in the offer's order, with the `path` it was saved to and whether it was `opened` as a document (omitted when not), or the `error` that stopped it |
+
+wrk ignores the reply, and an error reply too, so a plugin that doesn't know
+this request changes nothing. It isn't sent to a plugin that isn't running.
 
 `put` stores a local file in a session. wrk writes the file's `size` bytes to
 the command's stdin and closes it. Print where the file now is, as the session
@@ -546,10 +568,11 @@ so keep it current. Values wrk doesn't know read as `unknown`. A failed
 | presses `+` in your group, or `Alt+n` in your project (with `create`) | `create_form`, then `create` with the values |
 | presses `d` on one of your projects or its tabs (with `remove`) | `remove_form`, then `remove` with the values |
 | chooses one of your actions from a context menu (with `actions`) | `action_form` first when it has `form`, then `action` with the values |
-| accepts files one of your sessions offered (with `fetch`) | a `fetch` per file, one at a time |
+| accepts files one of your sessions offered (with `fetch`) | a `fetch` per file, one at a time, then `offer_ended` with `received` |
+| declines an offer, lets it expire, or wrk refuses it (with `fetch`) | `offer_ended` with `declined`, `expired` or `refused` |
 | drops files on one of your panes and answers `y`, or picks them with `Alt+p` (with `put`) | a `put` per file, one at a time |
 
-Before every request except `close`, wrk probes the socket. If nothing is
+Before every request except `close` and `offer_ended`, wrk probes the socket. If nothing is
 listening and `command` is set, it **launches** the daemon:
 
 - **What runs:** `command`, with `WRK_PLUGIN_SOCK=<socket>` added to wrk's
@@ -661,6 +684,7 @@ fn handle(request: Request) -> Result<String> {
         | Request::CloseForm { .. }
         | Request::Remove { .. }
         | Request::Fetch { .. }
+        | Request::OfferEnded { .. }
         | Request::Put { .. }
         | Request::ListPrs
         | Request::ActionForm { .. }
@@ -819,16 +843,18 @@ An agent on a remote box can't hand wrk a file, so with the `fetch` capability
 the plugin does it. When a session has files for the user (for example, the
 agent ran your box's equivalent of `wrk view report.md`), connect to the
 `wrk_sock` of a tab showing that session and write one line, like a status line.
-wrk sends no reply:
+wrk sends no reply on that connection:
 
 ```json
-{"cmd":"offer","tab":"tab0","offer":"o-17","files":[{"name":"report.md","size":4121,"open":true},{"name":"img/chart.png","size":48213}]}
+{"cmd":"offer","tab":"tab0","offer":"o-17","expires_in":600,"files":[{"name":"report.md","size":4121,"open":true},{"name":"img/chart.png","size":48213}]}
 ```
 
 | field | meaning |
 |---|---|
 | `tab` | the `wrk_tab` of a tab showing the session |
-| `offer` | your id for this offer, sent back on each `fetch` |
+| `project` | in place of `tab`, for an offer from a project's **shell pane**: the project's key, as the shell attach's `project.name` (and the pane's `WRK_PROJECT`) has it. Name exactly one of `tab` and `project`. |
+| `offer` | your id for this offer, sent back on each `fetch` and on `offer_ended` |
+| `expires_in` | seconds, from when wrk reads the line, that the user has to answer. Then wrk takes the prompt down, says so in the status bar, and sends `offer_ended` with `expired`. Optional: without it the prompt waits for an answer. |
 | `files[].name` | where the file goes, relative to the project's folder: plain path components only (`report.md`, `img/chart.png`). Keep the files' layout relative to each other, so a document's relative links and images still work. |
 | `files[].size` | its size in bytes, shown to the user. A `fetch` that delivers a different number of bytes fails. |
 | `files[].open` | open it in a markdown tab once it arrives, as `wrk view` does. Optional, default `false`. |
@@ -836,7 +862,18 @@ wrk sends no reply:
 `proto::Offer::line()` builds this line in Rust. wrk shows the user the files,
 their sizes, which ones replace an earlier copy, and the folder they go into
 (`~/Downloads/wrk/<project>/` by default, configurable as `[transfer] dir`).
-A declined offer gets no request. On acceptance each file gets a `fetch`.
+On acceptance each file gets a `fetch`, one after another. Then, and whenever
+an offer ends without one (declined, expired, refused), wrk sends one
+`offer_ended` saying how it went (see `fetch` and `put`), so whatever on the
+box is waiting on the send can report it: `declined` is not the same as nobody
+answering, and a file that failed on wrk's side is not one still to come.
+
+An offer from a shell pane is asked about like a tab's, naming the project's
+shell as the sender. Its files go into the project's folder and the received
+files list, tied to the session the shell was attached for when wrk knows one
+(as `put` is): a document listed with `open` goes under that session's tab
+when it's open, and under the project otherwise. The shell must be the one you
+attached (not wrk's local fallback), and open.
 
 Rules:
 
@@ -844,11 +881,19 @@ Rules:
   `fetch` can come minutes later. Serve the bytes the offer described (a copy
   taken when it was made), not whatever the file holds by then.
 - **wrk refuses the whole offer** if a name is absolute, has `..`, has control
-  characters, repeats, or would put one file inside another (`a` and `a/b`).
-  The user sees why in the status bar.
-- **No tab, no offer.** An offer must name a tab that is open in that wrk. If no
-  tab shows the session, hold the offer and send it when one is attached (an
-  `attach` brings a fresh `wrk_tab` and `wrk_sock`).
+  characters, repeats, or would put one file inside another (`a` and `a/b`),
+  or if it names both a `tab` and a `project`, or neither. The user sees why
+  in the status bar, and you get `offer_ended` with `refused` and the reason
+  (when wrk can tell the offer is yours: an offer for a tab you attached that
+  has since closed counts, one naming nothing wrk knows doesn't).
+- **No pane, no offer.** An offer must name a tab, or a project whose shell
+  you attached, that is open in that wrk. If none shows the session, hold the
+  offer and send it when one is attached (an `attach` brings a fresh
+  `wrk_tab` and `wrk_sock`).
+- **Give a waiting command a deadline.** If something on the box blocks until
+  the send is done, put its timeout in `expires_in`, so the prompt doesn't
+  outlive it: an accepted offer whose sender has given up only fails each
+  `fetch`.
 - Route offers the way you route status lines (see the Status rules): by what
   the latest `attach` sent, and drop a route whose socket refuses connections.
 
@@ -1010,6 +1055,8 @@ errors appear in the new-tab picker as `couldn't list sessions: <error>`.
 - [ ] Anything that must survive a closed pane or a wrk restart lives outside
       the pane's process.
 - [ ] Values put into remote shell command lines are quoted.
+- [ ] With `fetch`: anything waiting on an offer listens for its `offer_ended`,
+      and gives the offer an `expires_in` no longer than it waits.
 - [ ] With `status`: routes are updated on every `attach`, pushes to a gone wrk
       are dropped, and you've decided what happens if the daemon restarts.
 - [ ] You've walked through the "In a real wrk" checklist in a scratch instance.

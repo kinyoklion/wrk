@@ -2,16 +2,17 @@
 //! the send-files dialog, and what to do with a finished transfer.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use wrk_plugin::proto::{Offer, OfferedFile};
+use wrk_plugin::proto::{Offer, OfferOutcome, OfferedFile, OfferedResult};
 
 use super::received::ReceivedFile;
 use super::{
-    Outgoing, PaneRef, Pending, PendingDrop, PendingOffer, check_name, check_offer, human_size,
-    project_dir, tilde, typed_paths,
+    OfferFrom, Outgoing, PaneRef, Pending, PendingDrop, PendingOffer, check_name, check_offer,
+    human_size, project_dir, tilde, typed_paths,
 };
 use crate::ui::ModalState;
 use crate::ui::modal::SendFilesModal;
@@ -22,49 +23,88 @@ use crate::{App, Focus, plugin, push_error};
 /// How many files a prompt lists before summing up the rest.
 const LISTED: usize = 10;
 
+/// The longest `expires_in` wrk takes (a day), so a huge one can't overflow
+/// the clock.
+const MAX_EXPIRES_IN: u64 = 24 * 60 * 60;
+
+/// Who an offer is from, as [`App::offer_sender`] found it.
+struct OfferSender {
+    /// The project's key.
+    key: String,
+    /// Whom `fetch` and `offer_ended` go to.
+    source: OfferFrom,
+    /// The sender as the prompt's title names it: the tab, or the shell.
+    who: String,
+    /// The sender for messages: project and tab, or the project's shell.
+    from: String,
+}
+
+/// Why wrk won't ask about an offer, and whom to tell (when wrk can tell
+/// which plugin sent it).
+struct Refusal {
+    why: String,
+    source: Option<OfferFrom>,
+}
+
+impl Refusal {
+    fn new(why: impl Into<String>, source: Option<OfferFrom>) -> Box<Self> {
+        Box::new(Refusal {
+            why: why.into(),
+            source,
+        })
+    }
+}
+
 impl App {
-    /// A plugin offered files for one of its tabs: check them and ask.
+    /// A plugin offered files from one of its tabs or a project's shell:
+    /// check them and ask, or refuse (telling the plugin, when it's known).
     pub(crate) fn handle_offer(&mut self, offer: Offer) {
-        let found = self.sessions.iter().find_map(|(key, session)| {
-            session
-                .claude_tabs()
-                .find(|t| t.status_id == offer.tab)
-                .map(|t| (key.clone(), t.session_id.clone(), t.name.clone()))
-        });
-        let Some((key, session_id, tab)) = found else {
-            push_error(
-                &mut self.error,
-                "files were offered for a tab that isn't open".into(),
-            );
-            return;
+        let expires_at = offer
+            .expires_in
+            .map(|secs| Instant::now() + Duration::from_secs(secs.min(MAX_EXPIRES_IN)));
+        let sender = match self.offer_sender(&offer) {
+            Ok(sender) => sender,
+            Err(refusal) => {
+                let Refusal { why, source } = *refusal;
+                push_error(&mut self.error, why.clone());
+                if let Some(source) = source {
+                    self.end_offer(
+                        source,
+                        offer.offer,
+                        OfferOutcome::Refused,
+                        Some(why),
+                        Vec::new(),
+                    );
+                }
+                return;
+            }
         };
-        let label = self.project_label(&key);
-        let from = format!("{label} · {tab}");
-        let Some(project) = self.project(&key) else {
-            return;
-        };
-        let Some(plugin) = project.plugin.clone() else {
-            push_error(
-                &mut self.error,
-                format!("{from}: files were offered for a tab no plugin runs"),
-            );
-            return;
-        };
-        let payload = plugin::payload(project);
+        let OfferSender {
+            key,
+            source,
+            who,
+            from,
+        } = sender;
         let paths = match check_offer(&offer.files) {
             Ok(paths) => paths,
             Err(e) => {
-                push_error(
-                    &mut self.error,
-                    format!("{from}: refused the files it offered: {e}"),
+                let why = format!("{from}: refused the files it offered: {e}");
+                push_error(&mut self.error, why.clone());
+                self.end_offer(
+                    source,
+                    offer.offer,
+                    OfferOutcome::Refused,
+                    Some(why),
+                    Vec::new(),
                 );
                 return;
             }
         };
+        let label = self.project_label(&key);
         let dir = project_dir(&self.settings.receive_dir(), &key);
         let total: u64 = offer.files.iter().map(|f| f.size).sum();
         let title = format!(
-            "{tab} wants to send you {} ({})",
+            "{who} wants to send you {} ({})",
             count(offer.files.len(), "file"),
             human_size(total)
         );
@@ -83,17 +123,135 @@ impl App {
             "receive"
         };
         let pending = Pending::Offer(PendingOffer {
-            plugin,
-            project: payload,
-            session_id,
+            source,
             offer,
             dir,
             from,
         });
-        self.prompts.push_back(PromptModal::wrk(
-            label, title, lines, accept, "decline", pending,
-        ));
+        let mut prompt = PromptModal::wrk(label, title, lines, accept, "decline", pending);
+        prompt.expires_at = expires_at;
+        self.prompts.push_back(prompt);
         self.tick_prompts();
+    }
+
+    /// Who an offer is from: an open plugin tab it names, or the remote
+    /// shell of the project it names. Otherwise why wrk won't ask, and whom
+    /// to tell (when wrk can tell which plugin sent it).
+    fn offer_sender(&self, offer: &Offer) -> std::result::Result<OfferSender, Box<Refusal>> {
+        match (offer.tab.is_empty(), offer.project.is_empty()) {
+            (false, true) => self.offer_from_tab(&offer.tab),
+            (true, false) => self.offer_from_shell(&offer.project),
+            (named_tab, _) => {
+                // Whom to tell: whichever one it names that wrk knows.
+                let known = |found: std::result::Result<OfferSender, Box<Refusal>>| match found {
+                    Ok(sender) => Some(sender.source),
+                    Err(refusal) => refusal.source,
+                };
+                let source = known(self.offer_from_tab(&offer.tab))
+                    .or_else(|| known(self.offer_from_shell(&offer.project)));
+                let why = if named_tab {
+                    "files were offered without naming a tab or a project"
+                } else {
+                    "files were offered naming both a tab and a project"
+                };
+                Err(Refusal::new(why, source))
+            }
+        }
+    }
+
+    fn offer_from_tab(&self, status_id: &str) -> std::result::Result<OfferSender, Box<Refusal>> {
+        let found = self.sessions.iter().find_map(|(key, session)| {
+            session
+                .claude_tabs()
+                .find(|t| t.status_id == status_id)
+                .map(|t| (key.clone(), t.session_id.clone(), t.name.clone()))
+        });
+        let Some((key, session_id, tab)) = found else {
+            return Err(Refusal::new(
+                "files were offered for a tab that isn't open",
+                self.plugin_tabs.get(status_id).cloned(),
+            ));
+        };
+        let from = format!("{} · {tab}", self.project_label(&key));
+        let project = self
+            .project(&key)
+            .ok_or_else(|| Refusal::new(format!("{from}: its project is gone"), None))?;
+        let plugin = project.plugin.clone().ok_or_else(|| {
+            Refusal::new(
+                format!("{from}: files were offered for a tab no plugin runs"),
+                None,
+            )
+        })?;
+        Ok(OfferSender {
+            source: OfferFrom {
+                plugin,
+                project: plugin::payload(project),
+                session_id,
+            },
+            key,
+            who: tab,
+            from,
+        })
+    }
+
+    fn offer_from_shell(&self, key: &str) -> std::result::Result<OfferSender, Box<Refusal>> {
+        let Some(project) = self.project(key) else {
+            return Err(Refusal::new(
+                format!("files were offered for project '{key}', which wrk doesn't have"),
+                None,
+            ));
+        };
+        let label = self.project_label(key);
+        let from = format!("{label}'s shell");
+        let Some(plugin) = project.plugin.clone() else {
+            return Err(Refusal::new(
+                format!("{from}: files were offered for a project no plugin runs"),
+                None,
+            ));
+        };
+        let session = self.sessions.get(key);
+        let source = OfferFrom {
+            plugin,
+            project: plugin::payload(project),
+            session_id: session.and_then(|s| s.shell_for.clone()),
+        };
+        match session {
+            Some(s) if s.shell.is_some() && s.shell_remote => Ok(OfferSender {
+                key: key.to_string(),
+                source,
+                who: from.clone(),
+                from,
+            }),
+            Some(s) if s.shell.is_some() => Err(Refusal::new(
+                format!("{from}: files were offered from a shell that runs on this machine"),
+                Some(source),
+            )),
+            _ => Err(Refusal::new(
+                format!("{from}: files were offered from a shell that isn't open"),
+                Some(source),
+            )),
+        }
+    }
+
+    /// Tell the plugin an offer ended (best-effort; it may not know how to
+    /// hear it).
+    fn end_offer(
+        &mut self,
+        source: OfferFrom,
+        offer: String,
+        outcome: OfferOutcome,
+        error: Option<String>,
+        files: Vec<OfferedResult>,
+    ) {
+        let job = plugin::Job::OfferEnded {
+            project: source.project,
+            session_id: source.session_id,
+            offer,
+            outcome,
+            error,
+            files,
+        };
+        self.plugins.submit(&source.plugin, job);
     }
 
     /// Act on the answer to one of wrk's own prompts.
@@ -102,11 +260,29 @@ impl App {
             Pending::Offer(offer) if accepted => self.start_receive(offer),
             Pending::Offer(offer) => {
                 self.info = Some(format!("declined the files {} offered", offer.from));
+                let id = offer.offer.offer;
+                self.end_offer(offer.source, id, OfferOutcome::Declined, None, Vec::new());
             }
             Pending::Drop(drop) if accepted => self.start_send(drop.send),
             Pending::Drop(drop) => {
                 self.paste_into(&drop.send.project.name, &drop.send.target, &drop.text);
             }
+        }
+    }
+
+    /// One of wrk's own prompts went unanswered past its time.
+    pub(crate) fn expire_prompt(&mut self, pending: Pending) {
+        match pending {
+            Pending::Offer(offer) => {
+                self.info = Some(format!(
+                    "{} took back the files it offered (no answer in time)",
+                    offer.from
+                ));
+                let id = offer.offer.offer;
+                self.end_offer(offer.source, id, OfferOutcome::Expired, None, Vec::new());
+            }
+            // Drops never expire; were one to, it's as if declined.
+            Pending::Drop(drop) => self.settle_prompt(Pending::Drop(drop), false),
         }
     }
 
@@ -126,24 +302,29 @@ impl App {
             offer.from
         ));
         let job = plugin::Job::Receive {
-            project: offer.project,
-            session_id: offer.session_id,
+            project: offer.source.project,
+            session_id: offer.source.session_id,
             offer: offer.offer.offer,
             files,
         };
-        self.plugins.submit(&offer.plugin, job);
+        self.plugins.submit(&offer.source.plugin, job);
     }
 
     /// An offer's files arrived (or didn't): say where, record them in the
-    /// received files list, and open the ones the offer asked to open (listed
-    /// under `session_id`'s tab, the session that sent them).
+    /// received files list, open the ones the offer asked to open (listed
+    /// under the tab of `source.session_id`, the session that sent them), and
+    /// tell the plugin how each one went.
     pub(crate) fn finish_receive(
         &mut self,
-        project: &str,
-        session_id: Option<String>,
+        source: OfferFrom,
+        offer: String,
         files: Vec<(OfferedFile, PathBuf, Result<()>)>,
     ) {
+        let project = source.project.name.clone();
+        let project = project.as_str();
+        let session_id = source.session_id.clone();
         let mut saved = Vec::new();
+        let mut results = Vec::new();
         let mut opened = 0;
         let tab_name = session_id
             .as_deref()
@@ -157,10 +338,17 @@ impl App {
             })
             .unwrap_or_default();
         for (file, path, result) in files {
+            let mut outcome = OfferedResult {
+                name: file.name.clone(),
+                ..Default::default()
+            };
             if let Err(e) = result {
                 push_error(&mut self.error, format!("receiving {}: {e:#}", file.name));
+                outcome.error = Some(format!("{e:#}"));
+                results.push(outcome);
                 continue;
             }
+            outcome.path = Some(path.to_string_lossy().into_owned());
             self.received.record(ReceivedFile {
                 path: path.clone(),
                 project: project.to_string(),
@@ -172,7 +360,10 @@ impl App {
             if file.open && self.sessions.contains_key(project) {
                 if std::fs::read(&path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_ok()) {
                     match self.add_document(project, path.clone(), session_id.clone()) {
-                        Ok(()) => opened += 1,
+                        Ok(()) => {
+                            opened += 1;
+                            outcome.opened = true;
+                        }
                         Err(e) => {
                             push_error(&mut self.error, format!("opening {}: {e:#}", file.name))
                         }
@@ -184,6 +375,7 @@ impl App {
                     );
                 }
             }
+            results.push(outcome);
             saved.push(path);
         }
         if !saved.is_empty()
@@ -210,6 +402,7 @@ impl App {
                 }
             )),
         };
+        self.end_offer(source, offer, OfferOutcome::Received, None, results);
     }
 
     /// The focused pane, if it's a plugin's and the plugin takes files: where
@@ -689,6 +882,36 @@ mod tests {
         app.settle_prompt(pending, yes);
     }
 
+    /// One `offer_ended`: outcome, session id, error, files.
+    type Ended = (
+        OfferOutcome,
+        Option<String>,
+        Option<String>,
+        Vec<OfferedResult>,
+    );
+
+    /// The `offer_ended` requests the fake plugin of [`plugin_app`] got,
+    /// waiting for at least `count`, as (outcome, session id, error, files).
+    fn ended(dir: &Path, count: usize) -> Vec<Ended> {
+        crate::plugin::tests::offers_ended(&dir.join("p.sock"), count)
+            .into_iter()
+            .map(|request| match request {
+                wrk_plugin::proto::Request::OfferEnded {
+                    project,
+                    session_id,
+                    offer,
+                    outcome,
+                    error,
+                    files,
+                } => {
+                    assert_eq!((project.name.as_str(), offer.as_str()), ("p", "o1"));
+                    (outcome, session_id, error, files)
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
     fn offer(files: &[(&str, u64, bool)]) -> ipc::Request {
         ipc::Request::Offer(Offer {
             tab: "t-main".into(),
@@ -701,6 +924,7 @@ mod tests {
                     open: *open,
                 })
                 .collect(),
+            ..Default::default()
         })
     }
 
@@ -756,6 +980,29 @@ mod tests {
         assert_eq!(received, [recv.join("img/b.png"), recv.join("a.md")]);
         assert_eq!(app.received.files[0].tab_name, "main");
         assert_eq!(app.received.files[0].session_id, sender);
+        // The plugin hears how each file went.
+        let [(outcome, session_id, error, files)] = &ended(dir.path(), 1)[..] else {
+            panic!("expected one offer_ended");
+        };
+        assert_eq!(*outcome, OfferOutcome::Received);
+        assert_eq!((session_id, error), (&sender, &None));
+        assert_eq!(
+            files,
+            &[
+                OfferedResult {
+                    name: "a.md".into(),
+                    path: Some(recv.join("a.md").display().to_string()),
+                    opened: true,
+                    error: None,
+                },
+                OfferedResult {
+                    name: "img/b.png".into(),
+                    path: Some(recv.join("img/b.png").display().to_string()),
+                    opened: false,
+                    error: None,
+                },
+            ]
+        );
         app.open_received_list();
         let Some(ModalState::ReceivedFiles(m)) = &app.modal else {
             panic!("expected the received files list");
@@ -771,6 +1018,7 @@ mod tests {
         assert!(app.modal.is_none());
 
         // Offered again, it says it replaces the received copy.
+        assert_eq!(ended(dir.path(), 1).len(), 1);
         app.handle_request(offer(&[("a.md", 7, true)]), Reply::default());
         let Some(ModalState::Prompt(m)) = &app.modal else {
             panic!("expected the offer to be asked about");
@@ -787,6 +1035,150 @@ mod tests {
                 .unwrap()
                 .starts_with("declined the files p · main")
         );
+        let ends = ended(dir.path(), 2);
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[1].0, OfferOutcome::Declined);
+        assert!(ends[1].3.is_empty());
+    }
+
+    #[test]
+    fn a_failed_file_is_reported_with_its_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let caps = Capabilities {
+            fetch: true,
+            ..Default::default()
+        };
+        let mut app = plugin_app(dir.path(), caps);
+        // The fake has no `missing`, and b.md sends 7 bytes, not 3.
+        app.handle_request(
+            offer(&[
+                ("missing", 1, false),
+                ("b.md", 3, false),
+                ("c.md", 7, false),
+            ]),
+            Reply::default(),
+        );
+        answer(&mut app, true);
+        finish_job(&mut app);
+        let [(outcome, _, _, files)] = &ended(dir.path(), 1)[..] else {
+            panic!("expected one offer_ended");
+        };
+        assert_eq!(*outcome, OfferOutcome::Received);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].error.as_deref(), Some("no such file"));
+        assert_eq!(files[0].path, None);
+        assert!(
+            files[1].error.as_deref().unwrap().contains("3 B"),
+            "{files:?}"
+        );
+        assert!(files[2].error.is_none() && files[2].path.is_some());
+        assert_eq!(app.received.files.len(), 1);
+    }
+
+    #[test]
+    fn an_unanswered_offer_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let caps = Capabilities {
+            fetch: true,
+            ..Default::default()
+        };
+        let mut app = plugin_app(dir.path(), caps);
+        let with_expiry = |secs| {
+            let mut request = offer(&[("a.md", 7, false)]);
+            if let ipc::Request::Offer(o) = &mut request {
+                o.expires_in = Some(secs);
+            }
+            request
+        };
+        // A shown prompt comes down once its time is up.
+        app.handle_request(with_expiry(600), Reply::default());
+        let Some(ModalState::Prompt(m)) = app.modal.as_mut() else {
+            panic!("expected the offer to be asked about");
+        };
+        assert!(m.expires_at.is_some());
+        app.tick_prompts();
+        assert!(app.modal.is_some(), "not yet");
+        if let Some(ModalState::Prompt(m)) = app.modal.as_mut() {
+            m.expires_at = Some(Instant::now());
+        }
+        app.tick_prompts();
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.info.as_deref(),
+            Some("p · main took back the files it offered (no answer in time)")
+        );
+        // So does one still queued behind another question.
+        app.handle_request(offer(&[("b.md", 7, false)]), Reply::default());
+        app.handle_request(with_expiry(0), Reply::default());
+        assert!(app.prompts.is_empty(), "the queued offer expired");
+        assert!(matches!(app.modal, Some(ModalState::Prompt(_))));
+        let ends = ended(dir.path(), 2);
+        assert_eq!(
+            ends.iter().map(|e| e.0).collect::<Vec<_>>(),
+            [OfferOutcome::Expired, OfferOutcome::Expired]
+        );
+        // Without `expires_in`, the prompt waits.
+        let Some(ModalState::Prompt(m)) = &app.modal else {
+            unreachable!()
+        };
+        assert_eq!(m.expires_at, None);
+    }
+
+    #[test]
+    fn a_remote_shell_can_offer_files_for_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let caps = Capabilities {
+            fetch: true,
+            ..Default::default()
+        };
+        let mut app = plugin_app(dir.path(), caps);
+        let shell_offer = || {
+            let mut request = offer(&[("a.md", 7, true)]);
+            if let ipc::Request::Offer(o) = &mut request {
+                o.tab.clear();
+                o.project = "p".into();
+            }
+            request
+        };
+        // The open project's shell is local: refused.
+        app.handle_request(shell_offer(), Reply::default());
+        assert!(app.modal.is_none());
+        let error = app.error.take().unwrap();
+        assert!(error.contains("runs on this machine"), "{error}");
+        assert_eq!(ended(dir.path(), 1)[0].0, OfferOutcome::Refused);
+
+        let session = app.sessions.get_mut("p").unwrap();
+        session.shell_remote = true;
+        session.shell_for = Some("sess-side".into());
+        app.handle_request(shell_offer(), Reply::default());
+        let Some(ModalState::Prompt(m)) = &app.modal else {
+            panic!("expected the offer to be asked about");
+        };
+        assert_eq!(m.title, "p's shell wants to send you 1 file (7 B)");
+        answer(&mut app, true);
+        finish_job(&mut app);
+        assert_eq!(app.error, None);
+        let recv = dir.path().join("recv/p");
+        // Listed under the tab of the session the shell was attached for.
+        let session = &app.sessions["p"];
+        let Some(Tab::Markdown(tab)) = session.current() else {
+            panic!("a.md should be open");
+        };
+        assert_eq!(tab.path, recv.join("a.md"));
+        assert_eq!(tab.opened_by.as_deref(), Some("sess-side"));
+        assert_eq!(app.received.files[0].tab_name, "side");
+        let ends = ended(dir.path(), 2);
+        assert_eq!(ends[0].0, OfferOutcome::Refused);
+        assert!(
+            ends[0]
+                .2
+                .as_deref()
+                .unwrap()
+                .contains("runs on this machine")
+        );
+        assert_eq!(ends[1].0, OfferOutcome::Received);
+        assert_eq!(ends[1].1.as_deref(), Some("sess-side"));
+        assert!(ends[1].3[0].opened);
     }
 
     #[test]
@@ -801,14 +1193,54 @@ mod tests {
         assert!(app.modal.is_none() && app.prompts.is_empty());
         let error = app.error.take().unwrap();
         assert!(error.contains("refused the files it offered"), "{error}");
+        let ends = ended(dir.path(), 1);
+        assert_eq!(ends[0].0, OfferOutcome::Refused);
+        assert_eq!(ends[0].2.as_deref(), Some(error.as_str()));
+        assert_eq!(ends[0].1.as_deref(), Some("sess-main"));
 
-        // A tab that isn't open, and a local project's tab.
+        // A tab that isn't open: the plugin hears only if it attached it.
         let mut gone = offer(&[("a.md", 1, false)]);
         if let ipc::Request::Offer(o) = &mut gone {
             o.tab = "t-nope".into();
         }
+        app.handle_request(gone.clone(), Reply::default());
+        assert!(app.error.take().unwrap().contains("isn't open"));
+        app.plugin_tabs.insert(
+            "t-nope".into(),
+            transfer::OfferFrom {
+                plugin: "p".into(),
+                project: crate::plugin::payload(&app.store.projects[0]),
+                session_id: Some("closed".into()),
+            },
+        );
         app.handle_request(gone, Reply::default());
         assert!(app.error.take().unwrap().contains("isn't open"));
+        // (Each is awaited before the next, as they're sent concurrently.)
+        assert_eq!(ended(dir.path(), 2)[1].1.as_deref(), Some("closed"));
+        // Naming both a tab and a project, or neither.
+        let mut both = offer(&[("a.md", 1, false)]);
+        if let ipc::Request::Offer(o) = &mut both {
+            o.project = "p".into();
+        }
+        app.handle_request(both, Reply::default());
+        assert!(
+            app.error
+                .take()
+                .unwrap()
+                .contains("both a tab and a project")
+        );
+        let mut neither = offer(&[("a.md", 1, false)]);
+        if let ipc::Request::Offer(o) = &mut neither {
+            o.tab.clear();
+        }
+        app.handle_request(neither, Reply::default());
+        assert!(app.error.take().unwrap().contains("without naming"));
+        let ends = ended(dir.path(), 3);
+        assert_eq!(ends.len(), 3, "nobody to tell about the last one");
+        assert!(ends[2].2.as_deref().unwrap().contains("both"));
+        assert!(app.modal.is_none());
+
+        // A local project's tab.
         app.store.projects[0].plugin = None;
         app.handle_request(offer(&[("a.md", 1, false)]), Reply::default());
         assert!(app.error.take().unwrap().contains("no plugin runs"));

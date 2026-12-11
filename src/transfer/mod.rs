@@ -66,13 +66,20 @@ pub enum Pending {
     Drop(PendingDrop),
 }
 
+/// Where an offer came from, as `fetch` and `offer_ended` name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferFrom {
+    pub plugin: String,
+    pub project: ProjectPayload,
+    /// The session of the tab the offer named, or the one the shell it came
+    /// from was attached for.
+    pub session_id: Option<String>,
+}
+
 /// An offer waiting for the person's answer.
 #[derive(Debug)]
 pub struct PendingOffer {
-    pub plugin: String,
-    pub project: ProjectPayload,
-    /// The session of the tab the offer named.
-    pub session_id: Option<String>,
+    pub source: OfferFrom,
     pub offer: Offer,
     /// The project's folder the files go into.
     pub dir: PathBuf,
