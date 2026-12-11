@@ -81,6 +81,9 @@ pub struct Settings {
     /// Tracking the pull requests sessions open (`[prs]`).
     #[serde(default)]
     pub prs: PrsConfig,
+    /// What sessions need from the user (`[inbox]`).
+    #[serde(default)]
+    pub inbox: InboxConfig,
     /// Notification banners as desktop notifications (`[notifications]`).
     #[serde(default)]
     pub notifications: NotificationsConfig,
@@ -115,6 +118,77 @@ impl NotificationsConfig {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// `[inbox]`: what sessions need from the user (`docs/inbox.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InboxConfig {
+    /// Take and show items (default `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Permission prompts make items (default `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<bool>,
+    /// A new batch of items posts a notification banner (default `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub banner: Option<bool>,
+    /// How long dismissed items are kept (default `"30d"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
+    /// How long an item jumped to waits for the prompt that answers it
+    /// (default `"30m"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm_for: Option<String>,
+}
+
+impl InboxConfig {
+    pub const DEFAULT_KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+    pub const DEFAULT_ARM_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn permissions(&self) -> bool {
+        self.permissions.unwrap_or(true)
+    }
+
+    pub fn banner(&self) -> bool {
+        self.banner.unwrap_or(true)
+    }
+
+    /// How long dismissed items are kept; unparsable falls back to the default.
+    pub fn keep(&self) -> std::time::Duration {
+        self.keep
+            .as_deref()
+            .and_then(parse_duration)
+            .unwrap_or(Self::DEFAULT_KEEP)
+    }
+
+    /// How long a jumped-to item stays armed; unparsable falls back to the
+    /// default.
+    pub fn arm_for(&self) -> std::time::Duration {
+        self.arm_for
+            .as_deref()
+            .and_then(parse_duration)
+            .unwrap_or(Self::DEFAULT_ARM_FOR)
+    }
+
+    /// Settings that don't parse, for a startup warning.
+    pub fn warnings(&self) -> Vec<String> {
+        [("keep", &self.keep), ("arm_for", &self.arm_for)]
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let value = value.as_deref()?;
+                parse_duration(value).is_none().then(|| {
+                    format!(
+                        "[inbox] {key}: can't read '{value}' (use e.g. \"30m\", \"2h\", \"30d\")"
+                    )
+                })
+            })
+            .collect()
     }
 }
 
@@ -220,6 +294,7 @@ impl Default for Settings {
             widget: BTreeMap::new(),
             transfer: TransferConfig::default(),
             prs: PrsConfig::default(),
+            inbox: InboxConfig::default(),
             notifications: NotificationsConfig::default(),
         }
     }
@@ -787,6 +862,7 @@ pub struct GlobalKeysConfig {
     pub pull_requests: Option<String>,
     pub received_files: Option<String>,
     pub plugins: Option<String>,
+    pub inbox: Option<String>,
 }
 
 impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
@@ -818,6 +894,7 @@ impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
             GlobalAction::SendFiles => &self.send_files,
             GlobalAction::PullRequests => &self.pull_requests,
             GlobalAction::ReceivedFiles => &self.received_files,
+            GlobalAction::Inbox => &self.inbox,
             GlobalAction::Plugins => &self.plugins,
         };
         s.as_deref()
@@ -1021,6 +1098,22 @@ mod tests {
         assert!(s.notifications.warnings().is_empty());
         let s: Settings = toml::from_str("[notifications]\nterminal = \"bell\"\n").unwrap();
         assert_eq!(s.notifications.warnings().len(), 1);
+    }
+
+    #[test]
+    fn inbox_settings_default_and_parse() {
+        let s = Settings::default();
+        assert!(s.inbox.enabled() && s.inbox.permissions() && s.inbox.banner());
+        assert_eq!(s.inbox.keep(), InboxConfig::DEFAULT_KEEP);
+        assert_eq!(s.inbox.arm_for(), InboxConfig::DEFAULT_ARM_FOR);
+        let s: Settings = toml::from_str(
+            "[inbox]\nenabled = false\npermissions = false\nkeep = \"7d\"\narm_for = \"soon\"\n",
+        )
+        .unwrap();
+        assert!(!s.inbox.enabled() && !s.inbox.permissions());
+        assert_eq!(s.inbox.keep(), std::time::Duration::from_secs(7 * 86_400));
+        assert_eq!(s.inbox.arm_for(), InboxConfig::DEFAULT_ARM_FOR);
+        assert_eq!(s.inbox.warnings().len(), 1);
     }
 
     #[test]

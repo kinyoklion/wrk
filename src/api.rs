@@ -24,7 +24,7 @@ use crate::{App, Focus, Tab, push_error};
 /// How long after the text `send --submit` presses Enter. An agent TUI
 /// (Claude Code among them) can take an Enter that arrives in the same read
 /// as a paste for part of the paste; after a short pause it's a keypress.
-const SUBMIT_DELAY: Duration = Duration::from_millis(150);
+pub(crate) const SUBMIT_DELAY: Duration = Duration::from_millis(150);
 
 /// A `create` waiting on its plugin: answered when the plugin's result comes
 /// back with this ticket (`App::finish_api_create`).
@@ -147,6 +147,18 @@ impl App {
             Request::Hide => {
                 self.hide_widget();
                 Ok(json!({}))
+            }
+            Request::InboxAdd(req) => self.handle_inbox_add(req),
+            Request::InboxList(req) => self.handle_inbox_list(&req),
+            Request::InboxResolve(req) => self.handle_inbox_resolve(&req),
+            Request::InboxItems(req) => Ok(self.inbox_items(&req)),
+            Request::InboxDismiss(req) => {
+                self.inbox_dismiss(&req.id)?;
+                Ok(json!({}))
+            }
+            Request::InboxReply(req) => {
+                let pending = self.inbox_reply(&req.id, &req.text, body)?;
+                Ok(json!({ "pending": pending }))
             }
             // `handle_incoming` only routes API requests here.
             other => Err(format!("not an API request: {other:?}")),
@@ -295,7 +307,7 @@ impl App {
         out
     }
 
-    fn resolve_session(&self, id: &str) -> Result<Target, String> {
+    pub(crate) fn resolve_session(&self, id: &str) -> Result<Target, String> {
         let missing = || format!("no session '{id}' (see `wrk api sessions`)");
         if let Some(project) = id.strip_prefix("shell:") {
             return self
@@ -356,7 +368,7 @@ impl App {
     /// Type `text` into a session as a paste (bracketed when the program asked
     /// for that), so a multi-line text arrives whole instead of submitting line
     /// by line.
-    fn type_into(&mut self, target: &Target, text: &str) -> Result<(), String> {
+    pub(crate) fn type_into(&mut self, target: &Target, text: &str) -> Result<(), String> {
         let pane = self.target_pane_mut(target)?;
         let bytes = crate::paste_bytes(pane, &crate::normalize_paste(text));
         pane.write(&bytes)
@@ -433,6 +445,10 @@ impl App {
             }
             NotifyTarget::Project(p) => Err(format!("no project '{p}'")),
             NotifyTarget::Widget(w) => self.show_widget(w, body),
+            NotifyTarget::Inbox(id) => {
+                self.open_inbox_on(id);
+                Ok(())
+            }
             NotifyTarget::None => Ok(()),
         };
         if let Err(e) = result {
@@ -514,6 +530,28 @@ pub enum ApiAction {
         #[arg(long)]
         json: bool,
     },
+    /// List the inbox's open items, one per line:
+    /// `id<TAB>kind<TAB>project<TAB>session<TAB>title`. `--json` prints every
+    /// field.
+    Inbox {
+        /// Dismissed items too.
+        #[arg(long)]
+        all: bool,
+        /// Only this project's (its key).
+        #[arg(long)]
+        project: Option<String>,
+        /// Only this agent session's (its session id).
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dismiss an inbox item.
+    InboxDismiss { id: String },
+    /// Reply to an inbox item: the text is typed into its session and
+    /// submitted (once the session is running), and the item is closed. The
+    /// text is the remaining arguments joined by spaces, or stdin.
+    InboxReply { id: String, text: Vec<String> },
 }
 
 pub fn cmd_api(action: ApiAction) -> Result<()> {
@@ -591,6 +629,51 @@ pub fn cmd_api(action: ApiAction) -> Result<()> {
         }
         ApiAction::Hide => {
             call(Request::Hide)?;
+        }
+        ApiAction::Inbox {
+            all,
+            project,
+            session,
+            json,
+        } => {
+            let reply = call(Request::InboxItems(ipc::InboxItemsRequest {
+                all,
+                project,
+                session,
+            }))?;
+            let items = reply["items"].as_array().cloned().unwrap_or_default();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else {
+                for item in items {
+                    let field =
+                        |k: &str| item[k].as_str().unwrap_or("-").replace(['\t', '\n'], " ");
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        field("id"),
+                        field("kind"),
+                        field("project"),
+                        field("session_name"),
+                        field("title")
+                    );
+                }
+            }
+        }
+        ApiAction::InboxDismiss { id } => {
+            call(Request::InboxDismiss(ipc::InboxDismiss { id }))?;
+        }
+        ApiAction::InboxReply { id, text } => {
+            let text = if text.is_empty() {
+                let mut s = String::new();
+                std::io::stdin().read_to_string(&mut s)?;
+                s
+            } else {
+                text.join(" ")
+            };
+            let reply = call(Request::InboxReply(ipc::InboxReply { id, text }))?;
+            if reply["pending"].as_bool() == Some(true) {
+                println!("held: sent once the session is ready");
+            }
         }
         ApiAction::Create {
             plugin,

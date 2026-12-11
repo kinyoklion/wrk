@@ -80,6 +80,8 @@ pub enum MenuCommand {
     PullRequests,
     /// The received files list.
     ReceivedFiles,
+    /// The inbox, limited to a project or session (or everything).
+    Inbox(crate::ui::inbox::Scope),
     /// The plugin list (their daemons).
     Plugins,
     /// Restart plugin `0`'s daemon.
@@ -339,6 +341,13 @@ impl App {
                     MenuItem::new("Open document…", MenuCommand::OpenDocument)
                         .hint(self.key_hint(GlobalAction::OpenMarkdown)),
                 );
+                let open = self.inbox_open_in(key, None);
+                if open > 0 {
+                    items.push(MenuItem::new(
+                        format!("Inbox ({open})"),
+                        MenuCommand::Inbox(crate::ui::inbox::Scope::Project(key.clone())),
+                    ));
+                }
                 if let Some(meta) = &project.remote {
                     self.push_plugin_actions(
                         &mut items,
@@ -392,6 +401,18 @@ impl App {
                         .hint(self.key_hint(GlobalAction::NewClaudeTab)),
                 );
                 let session_id = self.session_id_at(key, *tab);
+                if let Some(id) = &session_id {
+                    let open = self.inbox_open_in(key, Some(id));
+                    if open > 0 {
+                        items.push(MenuItem::new(
+                            format!("Inbox ({open})"),
+                            MenuCommand::Inbox(crate::ui::inbox::Scope::Session(
+                                key.clone(),
+                                id.clone(),
+                            )),
+                        ));
+                    }
+                }
                 if let (Some(meta), Some(id)) = (&project.remote, &session_id) {
                     let actions = meta
                         .sessions
@@ -515,6 +536,12 @@ impl App {
                     items.push(
                         MenuItem::new("Pull requests", MenuCommand::PullRequests)
                             .hint(self.key_hint(GlobalAction::PullRequests)),
+                    );
+                }
+                if self.inbox.enabled {
+                    items.push(
+                        MenuItem::new("Inbox", MenuCommand::Inbox(crate::ui::inbox::Scope::All))
+                            .hint(self.key_hint(GlobalAction::Inbox)),
                     );
                 }
                 if !self.received.files.is_empty() {
@@ -740,6 +767,7 @@ impl App {
             MenuCommand::Passthrough => self.toggle_shell_passthrough(),
             MenuCommand::PullRequests => self.open_pr_list(),
             MenuCommand::ReceivedFiles => self.open_received_list(),
+            MenuCommand::Inbox(scope) => self.open_inbox_scoped(scope),
             MenuCommand::Plugins => self.open_plugin_list(),
             MenuCommand::RestartPlugin(plugin) => {
                 self.control_plugin(&plugin, crate::plugin::Control::Restart);

@@ -30,6 +30,8 @@ pub enum NotifyTarget {
     Session(String),
     Project(String),
     Widget(String),
+    /// An inbox item, by id: opens the inbox on it.
+    Inbox(String),
     /// Nothing: activating it just dismisses it.
     None,
 }
@@ -89,24 +91,36 @@ pub struct Notifications {
 impl Notifications {
     /// Queue a notification; returns its id (for `dismiss`).
     pub fn push(&mut self, req: BannerRequest, now: Instant) -> u64 {
-        self.next_id += 1;
         let ttl = req.ttl.map(Duration::from_secs);
-        self.record(DesktopEvent::Posted {
-            id: self.next_id,
-            title: req.title.clone(),
-            body: req.body.clone().filter(|b| !b.trim().is_empty()),
-            ttl,
-        });
         let target = match (req.session, req.project, req.widget) {
             (Some(s), _, _) => NotifyTarget::Session(s),
             (None, Some(p), _) => NotifyTarget::Project(p),
             (None, None, Some(w)) => NotifyTarget::Widget(w),
             (None, None, None) => NotifyTarget::None,
         };
+        self.push_to(req.title, req.body, target, ttl, now)
+    }
+
+    /// Queue a notification pointing at `target`; returns its id.
+    pub fn push_to(
+        &mut self,
+        title: String,
+        body: Option<String>,
+        target: NotifyTarget,
+        ttl: Option<Duration>,
+        now: Instant,
+    ) -> u64 {
+        self.next_id += 1;
+        self.record(DesktopEvent::Posted {
+            id: self.next_id,
+            title: title.clone(),
+            body: body.clone().filter(|b| !b.trim().is_empty()),
+            ttl,
+        });
         self.list.push(Notification {
             id: self.next_id,
-            title: req.title,
-            body: req.body,
+            title,
+            body,
             target,
             expires: ttl.map(|ttl| now + ttl),
         });

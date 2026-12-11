@@ -93,7 +93,7 @@ impl App {
     /// The tab index of session `id` in `project`: among its open tabs when
     /// it's loaded, else its persisted (or listed) sessions, which become
     /// the tabs, in order, on open.
-    fn pr_session_tab(&self, project: &str, id: &str) -> Option<usize> {
+    pub(crate) fn pr_session_tab(&self, project: &str, id: &str) -> Option<usize> {
         match self.sessions.get(project) {
             Some(session) => session
                 .tabs
@@ -155,12 +155,28 @@ impl App {
         }
     }
 
-    /// What a PR's session is called: its tab's name, else the name its
-    /// project recorded, else what the listing calls it, else its id.
+    /// What a PR's session is called.
     fn pr_session_label(&self, row: &PrRow) -> String {
-        let id = row.session.as_deref().unwrap_or_default();
-        let project = self.project(&row.project);
-        let open_tab = self.sessions.get(&row.project).and_then(|s| {
+        self.session_label(
+            &row.project,
+            row.session.as_deref(),
+            row.tab_name.as_deref(),
+        )
+    }
+
+    /// What session `id` of `project` is called: its tab's name, else the
+    /// name its project recorded, else what the listing calls it, else
+    /// `recorded` (the name it had when something was recorded against it),
+    /// else its id.
+    pub(crate) fn session_label(
+        &self,
+        project_key: &str,
+        id: Option<&str>,
+        recorded: Option<&str>,
+    ) -> String {
+        let id = id.unwrap_or_default();
+        let project = self.project(project_key);
+        let open_tab = self.sessions.get(project_key).and_then(|s| {
             s.claude_tabs()
                 .find(|t| t.session_id.as_deref() == Some(id))
                 .map(|t| t.name.clone())
@@ -173,7 +189,7 @@ impl App {
                     .and_then(|m| m.sessions.iter().find(|s| s.id == id))
                     .and_then(|s| s.name.clone())
             })
-            .or_else(|| row.tab_name.clone())
+            .or_else(|| recorded.filter(|r| !r.is_empty()).map(str::to_string))
             .unwrap_or_else(|| id.to_string())
     }
 
@@ -242,33 +258,40 @@ impl App {
     /// Show the session that opened `row`'s PR, or its project when the
     /// session is gone.
     fn focus_pr_session(&mut self, row: &PrRow, body: Rect) {
-        if self.project(&row.project).is_none() {
+        self.focus_session(&row.project, row.session.as_deref(), body);
+    }
+
+    /// Show session `id` of `project` (opening the project, and the session
+    /// when it's closed), or the project when the session is gone. Returns
+    /// whether the session itself is shown.
+    pub(crate) fn focus_session(&mut self, project: &str, id: Option<&str>, body: Rect) -> bool {
+        if self.project(project).is_none() {
             push_error(
                 &mut self.error,
-                format!("project '{}' isn't here any more", row.project),
+                format!("project '{project}' isn't here any more"),
             );
-            return;
+            return false;
         }
-        let tab = row
-            .session
-            .as_deref()
-            .and_then(|id| self.pr_session_tab(&row.project, id));
-        match tab {
+        let tab = id.and_then(|id| self.pr_session_tab(project, id));
+        let shown = match tab {
             Some(index) => {
                 let target = crate::api::Target::Tab {
-                    project: row.project.clone(),
+                    project: project.to_string(),
                     index,
                 };
                 self.focus_target(&target, body);
+                true
             }
             None => {
                 self.hide_widget();
-                self.open_project(&row.project, None, body);
+                self.open_project(project, None, body);
                 self.focus = Focus::Claude;
                 self.info = Some("its session has closed; showing the project".into());
+                false
             }
-        }
+        };
         self.refresh_sidebar();
+        shown
     }
 }
 

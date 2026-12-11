@@ -86,6 +86,8 @@ pub struct SessionInfo {
     pub active: bool,
     /// The pull requests its session opened, if any.
     pub pr: Option<crate::prs::PrMarker>,
+    /// Its open inbox items, if any.
+    pub inbox: Option<crate::inbox::app::InboxMarker>,
     /// Shown dimmed after the name: a listing plugin's note for the session.
     pub note: Option<String>,
     /// A document listed under the agent session that opened it (the row
@@ -541,7 +543,19 @@ impl ProjectSidebar {
                 Style::default().fg(super::prs::urgency_color(m.urgency, theme)),
             )
         });
-        let marker_width = marker.as_ref().map_or(0, |m| m.width());
+        // `?` (with the count past one) for its open inbox items; `⚠` when
+        // one is a permission prompt.
+        let inbox = session.inbox.filter(|m| m.count > 0).map(|m| {
+            let glyph = if m.permission { "⚠" } else { "?" };
+            let text = if m.count > 1 {
+                format!(" {glyph}{}", m.count)
+            } else {
+                format!(" {glyph}")
+            };
+            Span::styled(text, Style::default().fg(theme.status_attention))
+        });
+        let marker_width =
+            marker.as_ref().map_or(0, |m| m.width()) + inbox.as_ref().map_or(0, |m| m.width());
         let indent = if session.nested {
             INDENT.repeat(2)
         } else {
@@ -562,6 +576,7 @@ impl ProjectSidebar {
             let note = truncate_to_width(&format!(" {note}"), note_room);
             spans.push(Span::styled(note, Style::default().fg(theme.hint)));
         }
+        spans.extend(inbox);
         spans.extend(marker);
         Line::from(spans)
     }
@@ -709,6 +724,7 @@ mod tests {
     fn agent(name: &str) -> SessionInfo {
         SessionInfo {
             pr: None,
+            inbox: None,
             note: None,
             name: name.to_string(),
             kind: SessionKind::Agent(ProjectStatus::Waiting),

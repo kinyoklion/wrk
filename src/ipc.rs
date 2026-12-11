@@ -67,6 +67,26 @@ pub enum Request {
     /// API: have a session plugin create something, as its creation form
     /// does. Answered once the plugin has: `{"project","session"?,"message"?}`.
     Create(CreateRequest),
+    /// A session needs something from the user (`wrk inbox add`). Replies
+    /// `{"id":…}`.
+    #[serde(rename = "inbox_add")]
+    InboxAdd(InboxAdd),
+    /// A session's own open inbox items (`wrk inbox list`). Replies
+    /// `{"items":[{id,title,kind,created_at}]}`.
+    #[serde(rename = "inbox_list")]
+    InboxList(InboxList),
+    /// A session marks its own items answered (`wrk inbox resolve`).
+    #[serde(rename = "inbox_resolve")]
+    InboxResolve(InboxResolve),
+    /// API: list inbox items (`wrk api inbox`). Replies `{"items":[…]}`.
+    #[serde(rename = "inbox_items")]
+    InboxItems(InboxItemsRequest),
+    /// API: dismiss an inbox item.
+    #[serde(rename = "inbox_dismiss")]
+    InboxDismiss(InboxDismiss),
+    /// API: reply to an inbox item. Replies `{"pending":bool}`.
+    #[serde(rename = "inbox_reply")]
+    InboxReply(InboxReply),
 }
 
 impl Request {
@@ -85,6 +105,12 @@ impl Request {
                 | Request::Show(_)
                 | Request::Hide
                 | Request::Create(_)
+                | Request::InboxAdd(_)
+                | Request::InboxList(_)
+                | Request::InboxResolve(_)
+                | Request::InboxItems(_)
+                | Request::InboxDismiss(_)
+                | Request::InboxReply(_)
         )
     }
 }
@@ -321,6 +347,66 @@ pub struct StatusUpdate {
     /// `clear`, `compact`), used to tell a continued conversation from a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// A `waiting` hook's message (Claude's `Notification` event: "Claude
+    /// needs your permission to use Bash").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// A `waiting` hook's `notification_type` (`permission_prompt`,
+    /// `idle_prompt`, …), when the harness sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_type: Option<String>,
+}
+
+/// `wrk inbox add`: the session in `tab` needs something from the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxAdd {
+    /// The tab's opaque id (from `WRK_TAB`).
+    pub tab: String,
+    /// The agent's session id, if the caller knows it (it wins over the tab's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// `wrk inbox list`: the open items of the session in `tab`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxList {
+    pub tab: String,
+}
+
+/// `wrk inbox resolve`: the session in `tab` marks these of its items
+/// answered. Ids that aren't its open items are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxResolve {
+    pub tab: String,
+    pub ids: Vec<String>,
+}
+
+/// `wrk api inbox`: which items to list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItemsRequest {
+    /// Dismissed items too.
+    #[serde(default)]
+    pub all: bool,
+    /// Only this project's (its key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Only this session's (its agent session id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxDismiss {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxReply {
+    pub id: String,
+    pub text: String,
 }
 
 /// A pull request a tab's session opened, seen by `wrk hook pr` (a
@@ -591,6 +677,8 @@ mod tests {
             kind: StatusKind::Waiting,
             session_id: None,
             source: None,
+            message: None,
+            notification_type: None,
         });
         let json = serde_json::to_string(&req).unwrap();
         // No session id → the field is omitted, so the Claude push is unchanged.
@@ -606,6 +694,8 @@ mod tests {
             kind: StatusKind::Stopped,
             session_id: Some("session_abc".to_string()),
             source: None,
+            message: None,
+            notification_type: None,
         });
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains(r#""session_id":"session_abc""#));
@@ -620,6 +710,8 @@ mod tests {
                 kind: StatusKind::Busy,
                 session_id: None,
                 source: None,
+                message: None,
+                notification_type: None,
             })
         );
     }
@@ -816,6 +908,8 @@ mod tests {
                 kind: StatusKind::Busy,
                 session_id: None,
                 source: None,
+                message: None,
+                notification_type: None,
             })
             .is_api()
         );

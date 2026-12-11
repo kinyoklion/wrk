@@ -9,6 +9,7 @@
 pub mod api;
 pub mod desktop;
 pub mod frontend;
+pub mod inbox;
 pub mod ipc;
 pub mod keymap;
 pub mod menu;
@@ -142,6 +143,13 @@ enum Command {
         #[command(subcommand)]
         action: api::ApiAction,
     },
+    /// Post to the user's wrk inbox (from an agent session): `add` a question,
+    /// `list` this session's open ones, `resolve` those answered. Exits 0 and
+    /// does nothing outside wrk. See the `wrk-inbox` skill.
+    Inbox {
+        #[command(subcommand)]
+        action: inbox::cli::InboxAction,
+    },
 }
 
 /// `wrk review` subcommands. Modeled as real clap subcommands (rather than a
@@ -189,6 +197,7 @@ pub fn run_cli_with(interactive: impl FnOnce() -> Result<()>) -> Result<()> {
         }) => cmd_confirm(title, lines, accept, decline),
         Some(Command::Notify { message, error }) => cmd_notify(message, error),
         Some(Command::Api { action }) => api::cmd_api(action),
+        Some(Command::Inbox { action }) => inbox::cli::cmd_inbox(action),
         None => interactive(),
     }
 }
@@ -360,32 +369,26 @@ fn cmd_hook(kind: &str, _harness: Option<&str>) -> Result<()> {
     let Some(kind) = status::StatusKind::from_arg(kind) else {
         return Ok(());
     };
-    let (session_id, source) = read_stdin_hook_event();
+    let event = read_stdin_hook_json();
+    let field = |key| event.as_ref().and_then(|e| hook_field(e, key));
+    // A `waiting` hook's message is what the inbox titles a permission item.
+    let waiting = kind == status::StatusKind::Waiting;
     let req = ipc::Request::Status(ipc::StatusUpdate {
         tab,
         kind,
-        session_id,
-        source,
+        session_id: field("session_id"),
+        source: field("source"),
+        message: field("message").filter(|_| waiting),
+        notification_type: field("notification_type").filter(|_| waiting),
     });
     let _ = ipc::send(Path::new(&sock), &req);
     Ok(())
 }
 
-/// Read the hook event JSON on stdin and pull out `session_id` and `source`.
-/// Best-effort: any read/parse failure (or an absent field) yields `None`. The
-/// agent writes the JSON and closes stdin, so the read ends promptly at EOF; an
-/// interactive stdin (a manual `wrk hook` run) is skipped rather than blocking.
-fn read_stdin_hook_event() -> (Option<String>, Option<String>) {
-    let Some(value) = read_stdin_hook_json() else {
-        return (None, None);
-    };
-    (
-        hook_field(&value, "session_id"),
-        hook_field(&value, "source"),
-    )
-}
-
-/// The hook event JSON on stdin, if there is one (see [`read_stdin_hook_event`]).
+/// The hook event JSON on stdin, if there is one. Best-effort: any read or
+/// parse failure yields `None`. The agent writes the JSON and closes stdin, so
+/// the read ends promptly at EOF; an interactive stdin (a manual `wrk hook`
+/// run) is skipped rather than blocking.
 fn read_stdin_hook_json() -> Option<serde_json::Value> {
     use std::io::{IsTerminal, Read};
     let stdin = std::io::stdin();
@@ -1058,6 +1061,8 @@ pub struct App {
     pub received: transfer::received::ReceivedStore,
     /// Plugins being restarted or stopped (the `Alt+k` list), one at a time each.
     pub plugin_controls: HashMap<String, plugin::Control>,
+    /// What sessions need from the user (the `Alt+i` list).
+    pub inbox: inbox::Inbox,
 }
 
 impl App {
@@ -1080,11 +1085,14 @@ impl App {
             push_error(&mut error, w);
         }
         let (prs, prs_warning) = prs::PrTracker::new(&settings.prs);
+        let (inbox, inbox_warning) = inbox::Inbox::new(&settings.inbox);
         for w in settings
             .prs
             .warnings()
             .into_iter()
             .chain(prs_warning)
+            .chain(settings.inbox.warnings())
+            .chain(inbox_warning)
             .chain(settings.notifications.warnings())
         {
             push_error(&mut error, w);
@@ -1136,6 +1144,7 @@ impl App {
             prs,
             received,
             plugin_controls: HashMap::new(),
+            inbox,
         };
         app.plugin_names = app.settings.plugin_names();
         app.refresh_sidebar();
@@ -1173,9 +1182,12 @@ impl App {
                 projects: group.projects.iter().collect(),
             });
         }
-        let prs = self.pr_markers();
+        let markers = ui::SessionMarkers {
+            prs: self.pr_markers(),
+            inbox: self.inbox_markers(),
+        };
         self.sidebar.rebuild(&groups, |p| {
-            ui::project_view(&self.sessions, p, active == Some(p.name.as_str()), &prs)
+            ui::project_view(&self.sessions, p, active == Some(p.name.as_str()), &markers)
         });
         if self.focus != Focus::Projects
             && let Some(name) = active
@@ -2581,7 +2593,13 @@ impl App {
             | ipc::Request::Dismiss(_)
             | ipc::Request::Show(_)
             | ipc::Request::Hide
-            | ipc::Request::Create(_) => {}
+            | ipc::Request::Create(_)
+            | ipc::Request::InboxAdd(_)
+            | ipc::Request::InboxList(_)
+            | ipc::Request::InboxResolve(_)
+            | ipc::Request::InboxItems(_)
+            | ipc::Request::InboxDismiss(_)
+            | ipc::Request::InboxReply(_) => {}
         }
     }
 
@@ -2735,6 +2753,7 @@ impl App {
         // learned for the first time): adopt it so a restart resumes it, rename
         // the tab if it's a genuinely different conversation, and persist.
         let mut changed_project: Option<(String, Option<String>, String)> = None;
+        let mut found: Option<(String, Option<String>)> = None;
         'outer: for (project_name, session) in self.sessions.iter_mut() {
             for tab in session.claude_tabs_mut() {
                 if tab.status_id != update.tab {
@@ -2762,6 +2781,7 @@ impl App {
                     let old = tab.session_id.replace(id.clone());
                     changed_project = Some((project_name.clone(), old, id.clone()));
                 }
+                found = Some((project_name.clone(), tab.session_id.clone()));
                 break 'outer;
             }
         }
@@ -2779,6 +2799,9 @@ impl App {
                 }
             }
             self.persist_claude_sessions(&project_name);
+        }
+        if let Some((project, session_id)) = found {
+            self.inbox_status(&project, session_id.as_deref(), &update);
         }
     }
 
@@ -4134,6 +4157,7 @@ fn dispatch_global_action(app: &mut App, action: GlobalAction, body: Rect) -> bo
         GlobalAction::SendFiles => app.open_send_files(),
         GlobalAction::PullRequests => app.open_pr_list(),
         GlobalAction::ReceivedFiles => app.open_received_list(),
+        GlobalAction::Inbox => app.open_inbox(),
         GlobalAction::Plugins => app.open_plugin_list(),
         GlobalAction::OpenMarkdown => {
             if app.active_project_name.is_none() {
@@ -4288,6 +4312,15 @@ fn handle_paste(app: &mut App, content: String, body: Rect) {
                 m.query
                     .insert_str(payload.trim_end_matches('\r').replace('\r', " ").as_str());
                 m.selected = 0;
+            }
+            ModalState::Inbox(m) => {
+                let text = payload.trim_end_matches('\r').replace(['\r', '\n'], " ");
+                if let Some(reply) = m.replying.as_mut() {
+                    reply.insert_str(&text);
+                } else if m.filtering {
+                    m.query.insert_str(&text);
+                    m.selected = 0;
+                }
             }
             // ConfirmDelete is y/n only; ClaudeTabPicker with the list focused
             // has no text input to append to.
@@ -4501,6 +4534,10 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
     }
     if matches!(app.modal, Some(ModalState::ReceivedFiles(_))) {
         app.received_list_key(key, body);
+        return Ok(());
+    }
+    if matches!(app.modal, Some(ModalState::Inbox(_))) {
+        app.inbox_key(key, body);
         return Ok(());
     }
     if matches!(app.modal, Some(ModalState::Plugins(_))) {
@@ -4730,6 +4767,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
         // `plugin_list_key`.
         ModalState::PullRequests(_)
         | ModalState::ReceivedFiles(_)
+        | ModalState::Inbox(_)
         | ModalState::Plugins(_)
         | ModalState::ContextMenu(_) => {}
         ModalState::UrlPicker(m) | ModalState::WidgetPicker(m) => match key.code {
@@ -5028,6 +5066,17 @@ fn handle_mouse(app: &mut App, m: MouseEvent, area: Rect) {
     // Claude tab strip (per-session tabs at the top of the claude pane).
     // Detect this *before* PTY forwarding so the click selects a tab instead
     // of being sent to Claude as a mouse event.
+    // A click on the agent pane's top border, where the inbox strip is,
+    // opens the inbox on that session.
+    if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+        && pos_y == layout.claude.y
+        && pos_x > layout.claude.x
+        && pos_x < layout.claude.right().saturating_sub(1)
+        && let Some(strip) = app.inbox_strip()
+    {
+        app.open_inbox_scoped(ui::inbox::Scope::Session(strip.project, strip.session_id));
+        return;
+    }
     if let Some(strip) = visible_claude_tab_strip(app, &layout)
         && rect_contains(strip, pos_x, pos_y)
     {
@@ -6062,12 +6111,16 @@ mod tests {
             kind: StatusKind::Waiting,
             session_id: None,
             source: None,
+            message: None,
+            notification_type: None,
         });
         app.handle_status_update(StatusUpdate {
             tab: "ta".into(),
             kind: StatusKind::SubagentStart,
             session_id: None,
             source: None,
+            message: None,
+            notification_type: None,
         });
         // An unknown id must be a harmless no-op.
         app.handle_status_update(StatusUpdate {
@@ -6075,6 +6128,8 @@ mod tests {
             kind: StatusKind::Busy,
             session_id: None,
             source: None,
+            message: None,
+            notification_type: None,
         });
 
         let s = app.active_session().unwrap();
@@ -6112,6 +6167,8 @@ mod tests {
                 kind: StatusKind::Session,
                 session_id: Some(id.into()),
                 source: source.map(str::to_string),
+                message: None,
+                notification_type: None,
             });
         };
         let tab = |app: &App, i: usize| {
@@ -6153,6 +6210,8 @@ mod tests {
             kind: StatusKind::Session,
             session_id: Some("forked".into()),
             source: Some("resume".into()),
+            message: None,
+            notification_type: None,
         });
         let t = app.active_session().unwrap().tabs[0].as_claude().unwrap();
         assert_eq!(t.name, "c");
@@ -7598,7 +7657,7 @@ mod tests {
             &app.sessions,
             app.store.find("p").unwrap(),
             true,
-            &std::collections::HashMap::new(),
+            &Default::default(),
         );
         let nested: Vec<_> = view.sessions.iter().map(|s| s.nested).collect();
         assert_eq!(nested, [false, true, false]);
@@ -7612,6 +7671,8 @@ mod tests {
                 .clone(),
             kind: crate::status::StatusKind::Stopped,
             session_id: Some("cleared-id".into()),
+            message: None,
+            notification_type: None,
             source: Some("clear".into()),
         });
         assert_eq!(
@@ -7663,7 +7724,7 @@ mod tests {
             &app.sessions,
             app.store.find("p").unwrap(),
             false,
-            &std::collections::HashMap::new(),
+            &Default::default(),
         );
         let listed: Vec<_> = view
             .sessions

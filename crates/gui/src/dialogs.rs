@@ -234,6 +234,8 @@ enum TextField {
     PickerQuery,
     PrQuery,
     ReceivedQuery,
+    InboxQuery,
+    InboxReply,
     Form(usize),
 }
 
@@ -249,6 +251,8 @@ impl TextField {
             TextField::PickerQuery => "url-filter".into(),
             TextField::PrQuery => "pr-filter".into(),
             TextField::ReceivedQuery => "received-filter".into(),
+            TextField::InboxQuery => "inbox-filter".into(),
+            TextField::InboxReply => "inbox-reply".into(),
             TextField::Form(i) => format!("form-field-{i}"),
         }
     }
@@ -272,6 +276,8 @@ impl TextField {
             }
             (TextField::PrQuery, ModalState::PullRequests(m)) => (&mut m.query, m.filtering),
             (TextField::ReceivedQuery, ModalState::ReceivedFiles(m)) => (&mut m.query, m.filtering),
+            (TextField::InboxQuery, ModalState::Inbox(m)) => (&mut m.query, m.filtering),
+            (TextField::InboxReply, ModalState::Inbox(m)) => (m.replying.as_mut()?, true),
             (TextField::Form(i), ModalState::PluginForm(m)) => {
                 let focused = m.focus == i && !m.submitting;
                 (m.values.get_mut(i)?, focused)
@@ -288,6 +294,9 @@ impl TextField {
             (TextField::TabName, ModalState::ClaudeTabPicker(m)) => m.name_focused = true,
             (TextField::PrQuery, ModalState::PullRequests(m)) => m.filtering = true,
             (TextField::ReceivedQuery, ModalState::ReceivedFiles(m)) => m.filtering = true,
+            (TextField::InboxQuery, ModalState::Inbox(m)) if m.replying.is_none() => {
+                m.filtering = true
+            }
             (TextField::Form(i), ModalState::PluginForm(m)) if !m.submitting => m.focus = i,
             _ => {}
         }
@@ -850,6 +859,7 @@ impl Workspace {
             }
             ModalState::PullRequests(m) => self.render_pr_list(m, theme, cx),
             ModalState::ReceivedFiles(m) => self.render_received_list(m, theme, cx),
+            ModalState::Inbox(m) => self.render_inbox(m, theme, cx),
             ModalState::Plugins(m) => self.render_plugin_list(m, theme, cx),
             ModalState::ContextMenu(m) => self.render_context_menu(m, theme, cx),
         })
@@ -1154,6 +1164,241 @@ impl Workspace {
             ))
             .into_any_element();
         dialog(theme, 720.0, "Pull requests", body, Some(footer), cx)
+    }
+
+    fn render_inbox(
+        &self,
+        m: &wrk::ui::inbox::InboxModal,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use wrk::inbox::ItemKind;
+        use wrk::ui::inbox::Entry;
+        let mut body = Vec::new();
+        if m.filtering || !m.query.is_empty() {
+            body.push(
+                self.text_field(
+                    TextField::InboxQuery,
+                    "Filter",
+                    &m.query,
+                    Some("title, text, project, session…"),
+                    m.filtering,
+                    theme,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        let entries = m.entries();
+        for (index, entry) in entries.iter().enumerate() {
+            let selected = index == m.selected;
+            let row = match entry {
+                Entry::Heading {
+                    label,
+                    open,
+                    newest,
+                    ..
+                } => list_row(("inbox", index), selected, theme)
+                    .mt(px(4.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child(format!(
+                                "{open} open · {}",
+                                ago(m.now.saturating_sub(*newest))
+                            )),
+                    ),
+                Entry::Item { row, grouped } => {
+                    let r = &m.rows[*row];
+                    let item = &r.item;
+                    let mut tail = Vec::new();
+                    if !grouped {
+                        tail.push(format!("{} / {}", r.project, r.session));
+                        tail.push(ago(m.now.saturating_sub(item.created_at)));
+                    }
+                    match &item.reply {
+                        Some(reply) if reply.error.is_some() => tail.push("reply failed".into()),
+                        Some(_) => tail.push("reply pending".into()),
+                        None => {}
+                    }
+                    if let Some(d) = &item.dismissed {
+                        tail.push(d.how.label().to_string());
+                    }
+                    list_row(("inbox", index), selected, theme)
+                        .when(*grouped, |r| r.pl(px(26.0)))
+                        .when(item.kind == ItemKind::Permission, |r| {
+                            r.child(crate::chrome::chip("permission", theme.ink.red))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(13.5))
+                                .when(!item.is_open(), |d| {
+                                    d.line_through().text_color(theme.text_muted)
+                                })
+                                .child(item.title.clone()),
+                        )
+                        .when(!tail.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child(tail.join(" · ")),
+                            )
+                        })
+                }
+            };
+            // The selection carries the detail below, so it must read in
+            // either theme.
+            let row = row.when(selected, |r| r.bg(theme.track));
+            body.push(
+                row.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        if let Some(ModalState::Inbox(m)) = this.app.modal.as_mut() {
+                            if m.replying.is_some() {
+                                return;
+                            }
+                            m.selected = index;
+                            m.body_scroll = 0;
+                        }
+                        if e.click_count >= 2 {
+                            this.send_key(KeyCode::Enter, KeyModifiers::NONE, cx);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
+        if entries.is_empty() {
+            body.push(note(
+                if m.rows.iter().any(|r| r.item.is_open()) || m.show_dismissed {
+                    "Nothing here."
+                } else {
+                    "Nothing needs you. Sessions post here when they stop with a question."
+                },
+                theme.text_muted,
+            ));
+        }
+        if let Some(e) = &m.error {
+            body.push(note(e.clone(), theme.ink.red));
+        }
+        // The selected line's detail, and the reply field.
+        let detail = m.detail();
+        if let Some((title, rest)) = detail.split_first() {
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .mt(px(6.0))
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(theme.edge)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                    .children(rest.iter().map(|line| {
+                        let muted = line.starts_with('(');
+                        div()
+                            .text_size(px(13.0))
+                            .line_height(relative(1.45))
+                            .when(muted, |d| d.text_color(theme.text_muted))
+                            .child(if line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                line.clone()
+                            })
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if let Some(reply) = &m.replying {
+            body.push(
+                self.text_field(
+                    TextField::InboxReply,
+                    "Reply",
+                    reply,
+                    Some("typed into the session and sent"),
+                    true,
+                    theme,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        let row = m.selected_row();
+        let open = row.is_some_and(|r| r.item.is_open());
+        let footer = if m.replying.is_some() {
+            key_buttons(
+                &[
+                    ("Cancel", KeyCode::Esc, false),
+                    ("Send", KeyCode::Enter, true),
+                ],
+                theme,
+                cx,
+            )
+        } else {
+            let mut buttons = vec![
+                ("Filter", KeyCode::Char('/'), false),
+                (
+                    if m.show_dismissed {
+                        "Hide dismissed"
+                    } else {
+                        "Dismissed"
+                    },
+                    KeyCode::Char('a'),
+                    false,
+                ),
+                (
+                    if matches!(m.scope, wrk::ui::inbox::Scope::Project(_)) {
+                        "All projects"
+                    } else {
+                        "This project"
+                    },
+                    KeyCode::Char('p'),
+                    false,
+                ),
+                (
+                    if matches!(m.scope, wrk::ui::inbox::Scope::Session(..)) {
+                        "All sessions"
+                    } else {
+                        "This session"
+                    },
+                    KeyCode::Char('s'),
+                    false,
+                ),
+            ];
+            if row.is_some() {
+                buttons.push((
+                    if open { "Dismiss" } else { "Restore" },
+                    KeyCode::Char('d'),
+                    false,
+                ));
+            }
+            if open {
+                buttons.push(("Reply", KeyCode::Char('r'), false));
+            }
+            buttons.push(("Jump", KeyCode::Enter, true));
+            key_buttons(&buttons, theme, cx)
+        };
+        dialog(theme, 760.0, m.title(), body, Some(footer), cx)
     }
 
     fn render_received_list(
