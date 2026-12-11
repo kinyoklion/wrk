@@ -28,11 +28,15 @@ pub struct Shown {
     pub id: u64,
     pub title: String,
     pub body: Option<String>,
+    /// How long it may stay up (the notification center can't expire one).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub ttl: Option<Duration>,
 }
 
 enum Command {
     Show(Shown),
+    /// Take one down (the notification center can't).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Withdraw(u64),
 }
 
