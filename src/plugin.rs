@@ -34,6 +34,7 @@ use wrk_plugin::proto::{
     AttachKind, AttachRequest, ErrorReply, HelloResponse, ListResponse, OfferedFile,
     ProjectPayload, PrsResponse, Request, TransferResponse,
 };
+pub use wrk_plugin::proto::{OfferOutcome, OfferedResult};
 
 use crate::settings::PluginConfig;
 use crate::store::Project;
@@ -122,6 +123,16 @@ pub enum Job {
         session_id: Option<String>,
         offer: String,
         files: Vec<(OfferedFile, PathBuf)>,
+    },
+    /// Tell the plugin how offer `offer` ended. Best-effort: never launches
+    /// the plugin, and its answer is ignored.
+    OfferEnded {
+        project: ProjectPayload,
+        session_id: Option<String>,
+        offer: String,
+        outcome: OfferOutcome,
+        error: Option<String>,
+        files: Vec<OfferedResult>,
     },
     /// Send local files into a session.
     Put(Outgoing),
@@ -266,9 +277,11 @@ pub enum PluginEvent {
     /// Each file of an offer, with where it was to go and whether it got there.
     Received {
         plugin: String,
-        project: String,
+        project: ProjectPayload,
         /// The session that sent them.
         session_id: Option<String>,
+        /// The offer's id.
+        offer: String,
         files: Vec<(OfferedFile, PathBuf, Result<()>)>,
     },
     /// Each file of `send`, with its path in the session (maybe empty) or why
@@ -496,7 +509,9 @@ impl Worker {
                         kind: AttachKind::Shell,
                         fresh: false,
                         name: "shell".into(),
-                        wrk_sock: None,
+                        // A plugin that sends files may offer them from
+                        // the shell too (naming the project, not a tab).
+                        wrk_sock: self.wrk_sock.clone().filter(|_| conn.caps.fetch),
                         wrk_tab: None,
                     });
                     let resp: AttachResponse = client::call(&conn.socket, &request, conn.timeout)?;
@@ -759,10 +774,34 @@ impl Worker {
                     .collect();
                 PluginEvent::Received {
                     plugin,
-                    project: project.name,
+                    project,
                     session_id,
+                    offer,
                     files,
                 }
+            }
+            Job::OfferEnded {
+                project,
+                session_id,
+                offer,
+                outcome,
+                error,
+                files,
+            } => {
+                if let Ok(conn) = self.connect(false)
+                    && conn.caps.fetch
+                {
+                    let request = Request::OfferEnded {
+                        project,
+                        session_id,
+                        offer,
+                        outcome,
+                        error,
+                        files,
+                    };
+                    let _ = client::call::<IgnoredAny>(&conn.socket, &request, conn.timeout);
+                }
+                return None;
             }
             Job::Put(send) => {
                 let conn = self.connect(true).and_then(|conn| {
@@ -1300,6 +1339,21 @@ pub(crate) mod tests {
                         ..Default::default()
                     }),
                 },
+                // Each `offer_ended` is appended to `<socket>.offers-ended`.
+                Request::OfferEnded { .. } => {
+                    if let Some(log) = listener
+                        .local_addr()
+                        .ok()
+                        .and_then(|a| a.as_pathname().map(offers_ended_log))
+                        && let Ok(mut file) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(log)
+                    {
+                        let _ = writeln!(file, "{}", line.trim_end());
+                    }
+                    proto::ok_reply(&serde_json::json!({}))
+                }
                 // A put stores nothing: it reports the bytes it took.
                 Request::Put {
                     session_id, name, ..
@@ -1334,6 +1388,31 @@ pub(crate) mod tests {
         let mut marker = socket.as_os_str().to_owned();
         marker.push(".signed-out");
         PathBuf::from(marker)
+    }
+
+    /// Where the fake plugin on `socket` writes each `offer_ended` it gets,
+    /// one request line each (see [`serve_fake`]).
+    pub(crate) fn offers_ended_log(socket: &Path) -> PathBuf {
+        let mut log = socket.as_os_str().to_owned();
+        log.push(".offers-ended");
+        PathBuf::from(log)
+    }
+
+    /// The `offer_ended` requests the fake plugin on `socket` has received so
+    /// far, waiting up to a few seconds for at least `count` of them.
+    pub(crate) fn offers_ended(socket: &Path, count: usize) -> Vec<Request> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let got: Vec<Request> = std::fs::read_to_string(offers_ended_log(socket))
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            if got.len() >= count || Instant::now() >= deadline {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// An in-process fake plugin on `socket` (no launch needed).
@@ -1611,6 +1690,30 @@ pub(crate) mod tests {
         let request = seen.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(request.wrk_sock.is_some());
         assert!(host.caps("p").is_some_and(|c| c.fetch && !c.put));
+
+        // Its shell may offer files too, so its attach gets the socket (but
+        // no tab: an offer from it names the project). Without `fetch`, not.
+        for fetch in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("fake.sock");
+            let caps = Capabilities {
+                shell: true,
+                status: true,
+                fetch,
+                ..Default::default()
+            };
+            let seen = spawn_fake(&socket, caps);
+            let mut shell_host = super::tests::host(dir.path(), config(None, Some(&socket)));
+            let shell = Job::Shell {
+                project: project(),
+                session_id: None,
+            };
+            shell_host.worker("p").run(shell);
+            let request = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(request.kind, AttachKind::Shell);
+            assert_eq!(request.wrk_sock.is_some(), fetch, "fetch = {fetch}");
+            assert_eq!(request.wrk_tab, None);
+        }
     }
 
     fn fake_project_payload(name: &str) -> ProjectPayload {
@@ -1652,7 +1755,7 @@ pub(crate) mod tests {
         let Some(PluginEvent::Received { project, files, .. }) = host.worker("p").run(job) else {
             panic!("expected a receive result");
         };
-        assert_eq!(project, "vm/dev");
+        assert_eq!(project.name, "vm/dev");
         assert!(files[0].2.is_ok(), "{:?}", files[0].2);
         assert_eq!(
             std::fs::read_to_string(got.join("a.md")).unwrap(),

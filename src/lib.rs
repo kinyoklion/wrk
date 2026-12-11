@@ -1046,6 +1046,9 @@ pub struct App {
     pub pending_submits: Vec<(Instant, String)>,
     /// `wrk confirm` prompts waiting for the one on screen to be answered.
     pub prompts: std::collections::VecDeque<ui::prompt::PromptModal>,
+    /// Every plugin tab attached this run, by `WRK_TAB`: whom to tell when an
+    /// offer names one that has since closed.
+    pub(crate) plugin_tabs: HashMap<String, transfer::OfferFrom>,
     /// `wrk api create` requests waiting on their plugin, by ticket.
     pub api_creates: Vec<api::PendingCreate>,
     pub next_create_ticket: u64,
@@ -1127,6 +1130,7 @@ impl App {
             notifications: notifications::Notifications::default(),
             pending_submits: Vec::new(),
             prompts: std::collections::VecDeque::new(),
+            plugin_tabs: HashMap::new(),
             api_creates: Vec::new(),
             next_create_ticket: 1,
             prs,
@@ -2232,12 +2236,18 @@ impl App {
                 ticket: Some(ticket),
             } => self.finish_api_create(&plugin, ticket, result),
             plugin::PluginEvent::Received {
+                plugin,
                 project,
                 session_id,
+                offer,
                 files,
-                ..
             } => {
-                self.finish_receive(&project, session_id, files);
+                let from = transfer::OfferFrom {
+                    plugin,
+                    project,
+                    session_id,
+                };
+                self.finish_receive(from, offer, files);
             }
             plugin::PluginEvent::Sent { send, results, .. } => self.finish_send(send, results),
             plugin::PluginEvent::Probed { plugin, status } => self.finish_probe(&plugin, status),
@@ -2301,7 +2311,7 @@ impl App {
             tab.session_id = Some(id.clone());
         }
         env.extend(resp.env);
-        let cwd = resp.cwd.map(PathBuf::from).unwrap_or(project.path);
+        let cwd = resp.cwd.map(PathBuf::from).unwrap_or(project.path.clone());
         tab.id_reported = false;
         tab.plugin_attach =
             match PtyPane::spawn(&resp.command, &cwd, content.height, content.width, &env) {
@@ -2311,6 +2321,12 @@ impl App {
                 }
                 Err(e) => PluginAttach::Failed(format!("{e:#}")),
             };
+        let from = transfer::OfferFrom {
+            plugin: plugin.to_string(),
+            project: plugin::payload(&project),
+            session_id: tab.session_id.clone(),
+        };
+        self.plugin_tabs.insert(status_id.to_string(), from);
         if adopted.is_some() {
             self.persist_claude_sessions(project_name);
         }
@@ -2604,6 +2620,25 @@ impl App {
             self.info = Some(format!("{who} withdrew its question"));
         }
         self.prompts.retain(|m| !m.withdrawn());
+        let now = Instant::now();
+        if let Some(ModalState::Prompt(m)) = &mut self.modal
+            && m.expired(now)
+        {
+            let pending = m.answer(false);
+            self.modal = None;
+            if let Some(pending) = pending {
+                self.expire_prompt(pending);
+            }
+        }
+        let (expired, waiting) = std::mem::take(&mut self.prompts)
+            .into_iter()
+            .partition::<Vec<_>, _>(|m| m.expired(now));
+        self.prompts = waiting.into();
+        for mut m in expired {
+            if let Some(pending) = m.answer(false) {
+                self.expire_prompt(pending);
+            }
+        }
         if self.modal.is_none()
             && let Some(mut next) = self.prompts.pop_front()
         {

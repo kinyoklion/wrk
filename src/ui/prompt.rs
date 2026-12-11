@@ -34,6 +34,8 @@ pub struct PromptModal {
     pub asker: Asker,
     /// When it was shown (`None` while queued behind another).
     pub shown_at: Option<Instant>,
+    /// When it goes away unanswered, shown or not (an offer's `expires_in`).
+    pub expires_at: Option<Instant>,
 }
 
 /// Who is waiting on a prompt's answer.
@@ -63,6 +65,7 @@ impl PromptModal {
             decline: decline.into(),
             asker: Asker::Wrk(Some(Box::new(pending))),
             shown_at: None,
+            expires_at: None,
         }
     }
 
@@ -80,6 +83,7 @@ impl PromptModal {
             decline: label(req.decline, "no"),
             asker: Asker::Pane(reply),
             shown_at: None,
+            expires_at: None,
         }
     }
 
@@ -104,6 +108,11 @@ impl PromptModal {
             }
             Asker::Wrk(pending) => pending.take().map(|p| *p),
         }
+    }
+
+    /// Has its time to be answered run out?
+    pub fn expired(&self, now: Instant) -> bool {
+        self.expires_at.is_some_and(|at| now >= at)
     }
 
     /// Has the pane that asked hung up, so the question is moot? (wrk's own
