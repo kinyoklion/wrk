@@ -22,8 +22,22 @@ impl Workspace {
             || self.app.image_viewer.is_some()
     }
 
+    /// The add-project dialog is up.
+    pub fn add_dialog_open(&self) -> bool {
+        matches!(self.app.modal, Some(wrk::ui::ModalState::Add(_)))
+    }
+
     pub fn run_command(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         self.app.info = None;
+        // ⌘O (Open document's chord) is Browse… while the add dialog is up;
+        // Browse… does nothing anywhere else.
+        if matches!(cmd, Command::OpenDocument | Command::BrowseFolder) && self.add_dialog_open() {
+            self.browse_for_project_dir(cx);
+            return;
+        }
+        if cmd == Command::BrowseFolder {
+            return;
+        }
         if !cmd.works_over_overlays() && self.overlay_has_keyboard() {
             return;
         }

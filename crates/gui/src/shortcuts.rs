@@ -67,6 +67,7 @@ commands![
     Quit,
     NewSession,
     AddProject,
+    BrowseFolder,
     OpenDocument,
     SendFiles,
     CloseSession,
@@ -211,7 +212,9 @@ impl Command {
             C::ClearNotification => "cmd-shift-k",
             C::DumpGrid => "cmd-shift-x",
             C::Minimize => "cmd-m",
-            C::About
+            // ⌘O, shared with Open document: see `BROWSE_MAC_KEYS`.
+            C::BrowseFolder
+            | C::About
             | C::InstallHooks
             | C::ShowAll
             | C::Zoom
@@ -284,10 +287,14 @@ impl Command {
     /// the mac scheme. `None` when the scheme has no key for it.
     pub fn label(self, scheme: Shortcuts) -> Option<String> {
         match scheme {
-            Shortcuts::Mac => self.mac_keys().map(mac_label),
+            Shortcuts::Mac => match self {
+                Command::BrowseFolder => Some(mac_label(BROWSE_MAC_KEYS)),
+                _ => self.mac_keys().map(mac_label),
+            },
             Shortcuts::Standard => {
                 use Command as C;
                 let fixed = match self {
+                    C::BrowseFolder => BROWSE_STANDARD_LABEL,
                     C::EditCopy => "Ctrl+Shift+C",
                     C::EditPaste => "Ctrl+Shift+V",
                     C::OpenSettings => "Ctrl+,",
@@ -301,6 +308,16 @@ impl Command {
         }
     }
 }
+
+/// The add-project dialog's Browse… in the mac scheme: Open document's ⌘O,
+/// which `run_command` turns into [`Command::BrowseFolder`] while that
+/// dialog is up (it opens a chooser there, as ⌘O does in any Mac app).
+pub const BROWSE_MAC_KEYS: &str = "cmd-o";
+
+/// Browse… in the standard scheme. Not a key binding: `on_key_down` takes
+/// Ctrl+O only while the add-project dialog is up, so the key still reaches
+/// a pane's program (nano's write-out) everywhere else.
+pub const BROWSE_STANDARD_LABEL: &str = "Ctrl+O";
 
 /// The key bindings for `scheme` on this platform.
 pub fn bindings(scheme: Shortcuts) -> Vec<KeyBinding> {
@@ -549,6 +566,7 @@ pub const KEY_LIST: &[(&str, &[Command])] = &[
     ("Split or tabs", &[Command::ToggleLayout]),
     ("Hide the sidebar", &[Command::ToggleSidebar]),
     ("Open a document", &[Command::OpenDocument]),
+    ("Browse for a project's folder", &[Command::BrowseFolder]),
     ("Pull requests", &[Command::PullRequests]),
     ("Received files", &[Command::ReceivedFiles]),
     ("Links in the pane", &[Command::OpenLink]),
@@ -644,6 +662,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("{action:?} has no window command"));
             assert!(cmd.mac_keys().is_some(), "{cmd:?} has no mac keys");
         }
+    }
+
+    #[test]
+    fn browse_shares_open_documents_chord() {
+        assert_eq!(Command::OpenDocument.mac_keys(), Some(BROWSE_MAC_KEYS));
+        assert_eq!(
+            Command::BrowseFolder.label(Shortcuts::Mac).as_deref(),
+            Some("⌘O")
+        );
+        assert_eq!(
+            Command::BrowseFolder.label(Shortcuts::Standard).as_deref(),
+            Some("Ctrl+O")
+        );
     }
 
     #[test]

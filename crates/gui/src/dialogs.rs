@@ -373,7 +373,7 @@ impl Workspace {
     /// chooser that can't open (no portal) says so in the dialog.
     /// The panel isn't modal to the window, so a second click while one is
     /// up is ignored rather than stacking another.
-    fn browse_for_project_dir(&mut self, cx: &mut Context<Self>) {
+    pub fn browse_for_project_dir(&mut self, cx: &mut Context<Self>) {
         if self.browsing {
             return;
         }
@@ -434,6 +434,15 @@ impl Workspace {
                         )
                         .child(
                             text_button("add-browse", "Browse…", theme)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(
+                                    crate::shortcuts::Command::BrowseFolder
+                                        .label(self.config.shortcuts)
+                                        .map(|keys| keycap(keys, theme)),
+                                )
                                 .mb(px(4.0))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.browse_for_project_dir(cx);

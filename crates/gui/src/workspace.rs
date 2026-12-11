@@ -517,6 +517,12 @@ impl Workspace {
                     self.set_font_size(DEFAULT_FONT_SIZE, window);
                     true
                 }
+                // Browse… in the add-project dialog; Ctrl+O is the pane's
+                // everywhere else.
+                ("o", false) if !m.platform && self.add_dialog_open() => {
+                    self.browse_for_project_dir(cx);
+                    true
+                }
                 _ => false,
             };
             if handled {
