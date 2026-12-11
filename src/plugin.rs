@@ -140,6 +140,46 @@ pub enum Job {
         session_id: Option<String>,
         values: BTreeMap<String, String>,
     },
+    /// Look at the plugin's daemon: is it running, and as which process.
+    /// Never launches it, and never waits on a launch in progress.
+    Probe,
+    /// Stop the plugin's daemon, or restart it (stop, then launch again).
+    Control(Control),
+}
+
+/// What [`Job::Control`] does to a plugin's daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Restart,
+    Stop,
+}
+
+/// A plugin daemon as [`Job::Probe`] found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonStatus {
+    pub state: DaemonState,
+    /// Its control socket.
+    pub socket: PathBuf,
+    /// Where a daemon wrk launched writes its stdout/stderr.
+    pub log: PathBuf,
+    /// A `command` is configured, so wrk can (re)start it.
+    pub can_start: bool,
+    /// The last launch failure, while wrk still reports it.
+    pub failure: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonState {
+    /// Something listens on the socket. `pid` is the listening process, when
+    /// the OS says (Linux and macOS do); `launched_here` when this wrk started it.
+    Running {
+        pid: Option<u32>,
+        launched_here: bool,
+    },
+    /// Nothing listens, but a job holds the plugin (a launch in progress).
+    Starting,
+    /// Nothing listens.
+    Stopped,
 }
 
 /// Which of a plugin's forms a [`PluginEvent::Form`] is.
@@ -238,6 +278,18 @@ pub enum PluginEvent {
         send: Outgoing,
         results: Vec<Result<String>>,
     },
+    /// What [`Job::Probe`] found.
+    Probed {
+        plugin: String,
+        status: DaemonStatus,
+    },
+    /// A [`Job::Control`] finished. `Ok(pid)`: stopped (`None`), or restarted
+    /// as `pid` (when known).
+    Controlled {
+        plugin: String,
+        control: Control,
+        result: Result<Option<u32>>,
+    },
     /// `Ok(None)`: the plugin doesn't report pull requests.
     Prs {
         plugin: String,
@@ -312,13 +364,11 @@ impl PluginHost {
 
     fn worker(&mut self, plugin: &str) -> Worker {
         let config = self.configs.get(plugin).cloned();
+        let socket = socket_path(&self.base_dir, plugin, config.as_ref());
         let state = self
             .states
             .entry(plugin.to_string())
-            .or_insert_with(|| {
-                let socket = socket_path(&self.base_dir, plugin, config.as_ref());
-                Arc::new(Mutex::new(PluginState::new(socket)))
-            })
+            .or_insert_with(|| Arc::new(Mutex::new(PluginState::new(socket.clone()))))
             .clone();
         Worker {
             plugin: plugin.to_string(),
@@ -326,6 +376,7 @@ impl PluginHost {
             state,
             known_caps: self.caps.clone(),
             wrk_sock: self.wrk_sock.clone(),
+            socket,
             log: self.base_dir.join(format!("{plugin}.log")),
         }
     }
@@ -379,6 +430,7 @@ struct Worker {
     state: Arc<Mutex<PluginState>>,
     known_caps: Arc<Mutex<HashMap<String, Capabilities>>>,
     wrk_sock: Option<String>,
+    socket: PathBuf,
     log: PathBuf,
 }
 
@@ -760,7 +812,91 @@ impl Worker {
                 });
                 PluginEvent::Prs { plugin, result }
             }
+            Job::Probe => PluginEvent::Probed {
+                plugin,
+                status: self.probe(),
+            },
+            Job::Control(control) => PluginEvent::Controlled {
+                plugin,
+                control,
+                result: self.control(control),
+            },
         })
+    }
+
+    /// The daemon's state, without waiting on a job that holds the plugin.
+    fn probe(&self) -> DaemonStatus {
+        let config = self.config.as_ref();
+        let (launched_here, busy, failure) = match self.state.try_lock() {
+            Ok(mut state) => {
+                state.reap();
+                let failure = state
+                    .failure
+                    .as_ref()
+                    .filter(|(at, _)| at.elapsed() < RETRY_BACKOFF)
+                    .map(|(_, message)| message.clone());
+                (state.daemon.as_ref().map(Child::id), false, failure)
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                let state = poisoned.into_inner();
+                (state.daemon.as_ref().map(Child::id), false, None)
+            }
+            Err(std::sync::TryLockError::WouldBlock) => (None, true, None),
+        };
+        let state = match listener_pid(&self.socket) {
+            Some(pid) => DaemonState::Running {
+                pid: pid.or(launched_here),
+                launched_here: launched_here.is_some(),
+            },
+            None if busy => DaemonState::Starting,
+            None => DaemonState::Stopped,
+        };
+        DaemonStatus {
+            state,
+            socket: self.socket.clone(),
+            log: self.log.clone(),
+            can_start: config
+                .and_then(|c| c.command.as_ref())
+                .is_some_and(|c| !c.is_empty()),
+            failure,
+        }
+    }
+
+    /// Stop the daemon (whoever started it) and, for a restart, launch it
+    /// again. The new daemon's pid, when known.
+    fn control(&self, control: Control) -> Result<Option<u32>> {
+        let config = self.config.as_ref().ok_or_else(|| {
+            anyhow!(
+                "there is no [plugin.{}] table in settings.toml",
+                self.plugin
+            )
+        })?;
+        if control == Control::Restart && config.command.as_ref().is_none_or(|c| c.is_empty()) {
+            return Err(anyhow!(
+                "no `command` is configured to start it again; restart it yourself"
+            ));
+        }
+        {
+            let mut state = lock(&self.state);
+            stop_daemon(&mut state)?;
+            state.caps = None;
+            state.failure = None;
+            self.known_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.plugin);
+        }
+        if control == Control::Stop {
+            return Ok(None);
+        }
+        self.connect(true)?;
+        let mut state = lock(&self.state);
+        state.reap();
+        Ok(state
+            .daemon
+            .as_ref()
+            .map(Child::id)
+            .or_else(|| listener_pid(&state.socket).flatten()))
     }
 
     /// Reach the plugin, launching it first when `launch` and nothing is
@@ -826,6 +962,128 @@ impl Worker {
             timeout,
         })
     }
+}
+
+/// How long a stopped daemon gets to exit after `SIGTERM` before `SIGKILL`.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Stop the daemon behind `state`: the one wrk launched, and whatever listens
+/// on the socket. Each gets `SIGTERM` (its whole process group when it leads
+/// one, as a launched daemon does, so a wrapper script's children go too),
+/// then `SIGKILL` after [`STOP_GRACE`]. Nothing running is not an error.
+fn stop_daemon(state: &mut PluginState) -> Result<()> {
+    state.reap();
+    let launched = state.daemon.as_ref().map(Child::id);
+    let listening = listener_pid(&state.socket);
+    if launched.is_none() && listening.is_none() {
+        return Ok(());
+    }
+    let mut pids: Vec<u32> = launched.into_iter().collect();
+    match listening {
+        Some(Some(pid)) if !pids.contains(&pid) => pids.push(pid),
+        Some(None) if pids.is_empty() => {
+            return Err(anyhow!(
+                "something is listening on {} but wrk can't tell which process; stop it yourself",
+                state.socket.display()
+            ));
+        }
+        _ => {}
+    }
+    if pids.contains(&std::process::id()) {
+        return Err(anyhow!("the plugin's socket is wrk's own"));
+    }
+    let stopped = |state: &mut PluginState| {
+        state.reap();
+        state.daemon.is_none() && !client::is_live(&state.socket)
+    };
+    for signal in [libc::SIGTERM, libc::SIGKILL] {
+        for &pid in &pids {
+            send_signal(pid, signal);
+        }
+        let deadline = Instant::now() + STOP_GRACE;
+        while Instant::now() < deadline {
+            if stopped(state) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if stopped(state) {
+        Ok(())
+    } else {
+        Err(anyhow!("it is still running after SIGKILL"))
+    }
+}
+
+/// Signal `pid`'s process group when it leads one, else just `pid`.
+fn send_signal(pid: u32, signal: libc::c_int) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    if pid <= 1 {
+        return;
+    }
+    // SAFETY: plain syscalls on a pid; failures (it already exited) are fine.
+    unsafe {
+        let target = if libc::getpgid(pid) == pid && pid != libc::getpgrp() {
+            -pid
+        } else {
+            pid
+        };
+        libc::kill(target, signal);
+    }
+}
+
+/// Whether something listens on `socket` (`None`: nothing does) and, when the
+/// OS says, which process: `Some(None)` is a listener of unknown pid.
+fn listener_pid(socket: &Path) -> Option<Option<u32>> {
+    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    Some(peer_pid(&stream))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for the call; the fd is open.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    } == 0;
+    (ok && cred.pid > 0).then_some(cred.pid as u32)
+}
+
+#[cfg(target_vendor = "apple")]
+fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: `pid` and `len` are valid for the call; the fd is open.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        )
+    } == 0;
+    (ok && pid > 0).then_some(pid as u32)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn peer_pid(_: &std::os::unix::net::UnixStream) -> Option<u32> {
+    None
 }
 
 fn lock(state: &Mutex<PluginState>) -> MutexGuard<'_, PluginState> {
@@ -1161,6 +1419,98 @@ pub(crate) mod tests {
             Some(PluginEvent::Attached { result, .. }) => result,
             other => panic!("expected an attach result, got {other:?}"),
         }
+    }
+
+    fn probed(host: &mut PluginHost) -> DaemonStatus {
+        match host.worker("p").run(Job::Probe) {
+            Some(PluginEvent::Probed { status, .. }) => status,
+            other => panic!("expected a probe, got {other:?}"),
+        }
+    }
+
+    fn controlled(host: &mut PluginHost, control: Control) -> Result<Option<u32>> {
+        match host.worker("p").run(Job::Control(control)) {
+            Some(PluginEvent::Controlled { result, .. }) => result,
+            other => panic!("expected a control result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn probes_restarts_and_stops_a_launched_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = host(dir.path(), config(Some(fake_daemon_command()), None));
+        let status = probed(&mut host);
+        assert_eq!(status.state, DaemonState::Stopped);
+        assert!(status.can_start);
+        assert_eq!(status.log, dir.path().join("p.log"));
+
+        attached(host.worker("p").run(attach_job())).expect("launch + attach");
+        let _stop = StopDaemons::of(&host);
+        let DaemonState::Running {
+            pid: Some(first),
+            launched_here: true,
+        } = probed(&mut host).state
+        else {
+            panic!("expected the launched daemon running");
+        };
+
+        let second = controlled(&mut host, Control::Restart)
+            .expect("restart")
+            .expect("the new daemon's pid");
+        assert_ne!(second, first, "a new daemon answers");
+        assert_eq!(
+            probed(&mut host).state,
+            DaemonState::Running {
+                pid: Some(second),
+                launched_here: true,
+            }
+        );
+        assert!(host.caps("p").is_some_and(|c| c.projects), "caps relearned");
+        attached(host.worker("p").run(attach_job())).expect("the new daemon attaches");
+
+        assert_eq!(controlled(&mut host, Control::Stop).expect("stop"), None);
+        assert_eq!(probed(&mut host).state, DaemonState::Stopped);
+        assert!(
+            host.caps("p").is_none(),
+            "a stopped daemon's caps are forgotten"
+        );
+        // Stopping what isn't running is fine.
+        assert_eq!(
+            controlled(&mut host, Control::Stop).expect("stop again"),
+            None
+        );
+    }
+
+    #[test]
+    fn stops_a_daemon_another_wrk_launched() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("shared.sock");
+        let other_dir = dir.path().join("other");
+        std::fs::create_dir(&other_dir).unwrap();
+        let mut other = host(
+            &other_dir,
+            config(Some(fake_daemon_command()), Some(&socket)),
+        );
+        attached(other.worker("p").run(attach_job())).expect("the other wrk launches it");
+        let _stop = StopDaemons::of(&other);
+        let theirs = lock(&other.states["p"]).daemon.as_ref().map(Child::id);
+
+        let mut host = host(dir.path(), config(None, Some(&socket)));
+        let status = probed(&mut host);
+        assert!(!status.can_start);
+        assert_eq!(
+            status.state,
+            DaemonState::Running {
+                pid: theirs.filter(|_| cfg!(any(target_os = "linux", target_vendor = "apple"))),
+                launched_here: false,
+            }
+        );
+        let err = controlled(&mut host, Control::Restart).unwrap_err();
+        assert!(format!("{err:#}").contains("no `command`"), "{err:#}");
+        assert!(client::is_live(&socket), "a refused restart stops nothing");
+
+        assert_eq!(controlled(&mut host, Control::Stop).expect("stop"), None);
+        assert_eq!(probed(&mut host).state, DaemonState::Stopped);
     }
 
     #[test]

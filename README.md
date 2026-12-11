@@ -191,7 +191,8 @@ Keyboard (`shortcuts` in `gui.toml`):
   ⌘1–⌘9 a session, ⌘O open a document, ⌃⌘S the sidebar, ⌥⌘1/2/3 focus, ⌘C /
   ⌘V, ⌘= / ⌘- / ⌘0, ⌘, settings — and the rest are ⇧⌘ plus the TUI's letter
   (`Alt+g` → ⇧⌘G pull requests, ⇧⌘J received files, ⇧⌘E widgets, ⇧⌘U links,
-  ⇧⌘P send files).
+  ⇧⌘P send files), except ⇧⌘I for the plugin list (`Alt+k`), since ⇧⌘K
+  clears a notification.
   Option belongs to the terminal: by default the left Option key sends Meta
   (readline's word motion, Claude Code's Option+Enter) and the right one types
   characters (é, ∫); `option_as_alt = "none" | "left" | "right" | "both"`.
@@ -359,6 +360,7 @@ back in the status bar. Plugins speak the same socket protocol directly: a
 | `Alt+p` | send local files into the focused remote tab's or shell's session (a plugin's, with `put`) |
 | `Alt+g` | list the pull requests sessions opened (see [Pull requests](#pull-requests)) |
 | `Alt+j` | list the files sessions sent you: open, reveal in the file manager, or view one |
+| `Alt+k` | list the plugin daemons (running? which pid? started by wrk?) and restart or stop one (see [Session plugins](#session-plugins)) |
 
 **Shell-pane passthrough.** When toggled on, wrk forwards every key (including
 `Alt+…` and `Ctrl+Space`) directly to the shell pane's PTY — useful for nested
@@ -580,6 +582,7 @@ clear_notification       = "Alt+c"
 send_files               = "Alt+p"   # send local files to a remote session
 pull_requests            = "Alt+g"   # the pull requests sessions opened
 received_files           = "Alt+j"   # the files sessions sent you
+plugins                  = "Alt+k"   # the plugin daemons: restart or stop one
 
 # Pull requests sessions open (see "Pull requests").
 [prs]
@@ -692,6 +695,18 @@ launch that dies is reported at once (not after `startup_timeout`), and the
 daemon's stdout/stderr are kept in `$XDG_RUNTIME_DIR/wrk/plugin/<name>.log`. wrk
 launches a plugin it finds down, **relaunches one that dies** on the next action
 that needs it, and never stops a daemon on exit (it may be a shared service).
+
+**Restarting a plugin.** **`Alt+k`** (⇧⌘I in the desktop window's Mac scheme) lists every configured plugin's daemon:
+whether something listens on its socket, as which process, whether this wrk
+started it, and where its log is. `Enter` (or `r`) restarts the selected one —
+to pick up a newer build, say — and `s` stops it; `l` opens its log. Stopping
+sends `SIGTERM` to the process listening on the socket (and to its process
+group when it leads one, as a daemon wrk launched does), then `SIGKILL` after 5
+seconds; a restart then launches `command` again, so a plugin without one can
+be stopped but not restarted. Panes already running keep their processes. A
+stopped plugin is started again by the next thing that needs it. "Restart
+plugin" is also in the context menu of a plugin's sidebar heading and of a
+plugin-backed project.
 
 **Plugins that list their own projects.** A plugin with the `projects`
 capability gets a group of its own in the sidebar, beneath a `local` heading

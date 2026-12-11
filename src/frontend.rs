@@ -64,6 +64,7 @@ impl Runtime {
     pub fn before_draw(app: &mut App) {
         app.poll_remote();
         app.tick_prs();
+        app.tick_plugin_list();
         app.ensure_remote_panes();
         app.refresh_sidebar();
     }

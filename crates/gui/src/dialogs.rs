@@ -841,6 +841,7 @@ impl Workspace {
             }
             ModalState::PullRequests(m) => self.render_pr_list(m, theme, cx),
             ModalState::ReceivedFiles(m) => self.render_received_list(m, theme, cx),
+            ModalState::Plugins(m) => self.render_plugin_list(m, theme, cx),
             ModalState::ContextMenu(m) => self.render_context_menu(m, theme, cx),
         })
     }
@@ -1258,6 +1259,102 @@ impl Workspace {
             ))
             .into_any_element();
         dialog(theme, 720.0, "Received files", body, Some(footer), cx)
+    }
+
+    fn render_plugin_list(
+        &self,
+        m: &wrk::ui::plugins::PluginListModal,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use wrk::ui::plugins::Tone;
+        let mut body = Vec::new();
+        for (row_index, row) in m.rows.iter().enumerate() {
+            let selected = row_index == m.selected;
+            let (state, tone) = row.state();
+            let ink = match tone {
+                Tone::Running => theme.ink.sage,
+                Tone::Busy => theme.ink.amber,
+                Tone::Failed => theme.ink.red,
+                Tone::Stopped => theme.text_faint,
+            };
+            body.push(
+                list_row(("plugin", row_index), selected, theme)
+                    .py(px(5.0))
+                    .gap(px(8.0))
+                    .child(div().size(px(8.0)).rounded_full().bg(ink).flex_none())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(row.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(px(13.0))
+                                            .text_color(theme.text_muted)
+                                            .child(state),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child(row.detail()),
+                            ),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            if let Some(ModalState::Plugins(m)) = this.app.modal.as_mut() {
+                                m.selected = row_index;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if m.rows.is_empty() {
+            body.push(note(
+                "No plugins configured: add a [plugin.<name>] table to settings.toml.",
+                theme.text_muted,
+            ));
+        }
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .child(key_buttons(
+                &[
+                    ("Copy log path", KeyCode::Char('y'), false),
+                    ("Open log", KeyCode::Char('l'), false),
+                    ("Stop", KeyCode::Char('s'), false),
+                    ("Restart", KeyCode::Enter, true),
+                ],
+                theme,
+                cx,
+            ))
+            .into_any_element();
+        dialog(theme, 640.0, "Plugins", body, Some(footer), cx)
     }
 
     pub fn render_hooks_offer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

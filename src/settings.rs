@@ -750,6 +750,7 @@ pub struct GlobalKeysConfig {
     pub send_files: Option<String>,
     pub pull_requests: Option<String>,
     pub received_files: Option<String>,
+    pub plugins: Option<String>,
 }
 
 impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
@@ -781,6 +782,7 @@ impl crate::keymap::GlobalKeysSource for GlobalKeysConfig {
             GlobalAction::SendFiles => &self.send_files,
             GlobalAction::PullRequests => &self.pull_requests,
             GlobalAction::ReceivedFiles => &self.received_files,
+            GlobalAction::Plugins => &self.plugins,
         };
         s.as_deref()
     }
