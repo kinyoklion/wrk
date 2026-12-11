@@ -307,7 +307,7 @@ impl App {
                         .hint("+"),
                     );
                 }
-                self.push_plugin_actions(&mut items, plugin, &group.actions, None, None);
+                self.push_plugin_actions(&mut items, plugin, group.heading_actions(), None, None);
                 items.push(
                     MenuItem::new("Refresh", MenuCommand::Refresh)
                         .hint("r")
@@ -967,6 +967,39 @@ mod tests {
         assert_eq!(
             app.remote.pending_open.as_ref().map(|p| p.project.as_str()),
             Some("boxes/b1")
+        );
+    }
+
+    #[test]
+    fn a_failed_listing_offers_its_own_actions_on_the_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_listing(dir.path());
+        let marker = crate::plugin::tests::signed_out_marker(&dir.path().join("boxes.sock"));
+        std::fs::write(&marker, "").unwrap();
+        app.plugins.submit("boxes", plugin::Job::ListProjects);
+        finish_job(&mut app);
+        let target = MenuTarget::Group("boxes".into());
+        assert_eq!(
+            labels(&app, target.clone()),
+            ["New in fakes…", "Sign in…", "Refresh"]
+        );
+        // The last good listing's projects keep their actions.
+        assert!(labels(&app, MenuTarget::Project("boxes/b1".into())).contains(&"Restart".into()));
+
+        // It runs like any group action: its form, then `action`, then a listing.
+        let sign_in = command(&app, &target, "Sign in…");
+        app.run_menu_command(&target, sign_in, BODY);
+        finish_job(&mut app);
+        press(&mut app, KeyCode::Enter);
+        finish_job(&mut app);
+        assert_eq!(app.info.as_deref(), Some("sign-in on -/- with 0"));
+        assert!(!marker.exists());
+        app.plugins.submit("boxes", plugin::Job::ListProjects);
+        finish_job(&mut app);
+        assert!(app.remote.group("boxes").unwrap().error.is_none());
+        assert_eq!(
+            labels(&app, target),
+            ["New in fakes…", "New VM…", "Refresh"]
         );
     }
 

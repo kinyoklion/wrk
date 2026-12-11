@@ -1644,7 +1644,13 @@ impl App {
         let error_before = self.remote.group(plugin).and_then(|g| g.error.clone());
         let vanished = self.remote.apply(
             plugin,
-            result.map_err(|e| format!("{e:#}")),
+            result.map_err(|e| remote::ListingError {
+                message: format!("{e:#}"),
+                actions: e
+                    .downcast_ref::<wrk_plugin::proto::ErrorReply>()
+                    .map(|r| r.actions.clone())
+                    .unwrap_or_default(),
+            }),
             &remote::home_dir(),
         );
         if let Some(error) = self.remote.group(plugin).and_then(|g| g.error.clone())
