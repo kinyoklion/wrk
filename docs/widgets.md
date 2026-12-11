@@ -77,9 +77,13 @@ Turn it off with `desktop = false` under `[notifications]` in `settings.toml`.
   notification center on macOS. Clicking one raises the window and opens the
   banner's target, as opening the banner does, and takes the banner down. On
   Linux a `--ttl` is the notification's timeout and a banner taken down in wrk
-  (opened, dismissed, expired) closes its notification; macOS can do neither.
-  (Under Wayland the compositor decides whether the window may come to the
-  front; it may only mark it as wanting attention.)
+  (opened, dismissed, expired) closes its notification; macOS can do neither,
+  so a click on one whose banner is already gone does nothing. (Under Wayland
+  the compositor decides whether the window may come to the front; it may
+  only mark it as wanting attention.) On macOS a notification is posted as
+  the app that runs wrk-gui, so it needs wrk-gui to run from an app bundle:
+  an unbundled one (a source install) shows none rather than pose as another
+  app.
 - **The TUI** can only tell it's in the background when the terminal reports
   focus (wrk asks for focus reports, `CSI ? 1004 h`; inside tmux, set
   `focus-events on`). While the terminal reports it lost focus, wrk writes the

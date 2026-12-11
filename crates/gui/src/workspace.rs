@@ -275,7 +275,7 @@ impl Workspace {
         let mut changed = self.runtime.after_draw(&mut self.app, self.body);
         Runtime::after_input(&mut self.app, self.body);
 
-        if self.notify_desktop(window) {
+        if self.notify_desktop(window, cx) {
             changed = true;
         }
 
@@ -319,8 +319,9 @@ impl Workspace {
     /// Pass banners posted while the window isn't focused on to the desktop,
     /// and take down the ones that came down; act on any activated (raise the
     /// window and open what the banner points at). Returns whether anything
-    /// was activated.
-    fn notify_desktop(&mut self, window: &mut Window) -> bool {
+    /// was opened.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn notify_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         for event in frontend::desktop_events(&mut self.app) {
             match event {
                 DesktopEvent::Posted {
@@ -341,12 +342,19 @@ impl Workspace {
                 DesktopEvent::Withdrawn(id) => self.notifier.withdraw(id),
             }
         }
-        let activated = self.notifier.activated();
-        for &id in &activated {
-            window.activate_window();
-            frontend::open_notification_id(&mut self.app, id, self.body);
+        let mut opened = false;
+        for id in self.notifier.activated() {
+            // One whose banner already came down (macOS can't withdraw it)
+            // has nothing to open, so it doesn't raise the window either.
+            if frontend::open_notification_id(&mut self.app, id, self.body) {
+                opened = true;
+                // On macOS the window only comes forward with its app.
+                #[cfg(target_os = "macos")]
+                cx.activate(true);
+                window.activate_window();
+            }
         }
-        !activated.is_empty()
+        opened
     }
 
     /// Remembers the window's size and position for the next launch (not

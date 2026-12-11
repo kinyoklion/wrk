@@ -11,7 +11,10 @@
 //!   A banner's `ttl` is the notification's timeout, and taking the banner
 //!   down closes it (`CloseNotification`).
 //! * macOS: the notification center (`NSUserNotification`, through
-//!   `mac-notification-sys`). It can neither expire nor withdraw one.
+//!   `mac-notification-sys`), only when wrk-gui runs from an app bundle: the
+//!   notification is posted as the bundle's app, and an unbundled binary
+//!   (a source install) would have to pose as another one. It can neither
+//!   expire nor withdraw one.
 //!
 //! Everything talks to the platform on threads of its own, never the UI's:
 //! a notification daemon that's slow or missing never stalls a frame.
@@ -247,27 +250,53 @@ mod platform {
     //! thread of its own (`wait_for_click`); a click activates it. A
     //! notification there can't be given an expiry or withdrawn.
 
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
 
     use mac_notification_sys::{Notification, NotificationResponse};
 
     use super::Command;
 
+    /// Notifications waiting for a click at once. One left in Notification
+    /// Center keeps its thread until it's clicked or cleared, so past this
+    /// they're sent without waiting (a click on one then does nothing).
+    const MAX_WAITING: usize = 16;
+
     pub fn run(commands: Receiver<Command>, activated: Sender<u64>) {
+        // `mac-notification-sys` posts as the app with the bundle id it's
+        // given, and to do that replaces `-[NSBundle bundleIdentifier]` for
+        // the whole process. With wrk-gui's own id that changes nothing; an
+        // unbundled wrk-gui has none and would have to pose as another app
+        // (the crate's default is Finder), so it shows no notifications.
+        let Some(bundle) = crate::macos::bundle_identifier() else {
+            log::info!("desktop notifications need wrk-gui to run from an app bundle");
+            for _ in commands {}
+            return;
+        };
+        if let Err(e) = mac_notification_sys::set_application(&bundle) {
+            log::warn!("desktop notifications unavailable: {e}");
+            for _ in commands {}
+            return;
+        }
+        let waiting = Arc::new(AtomicUsize::new(0));
         for command in commands {
             let Command::Show(shown) = command else {
                 continue;
             };
             let activated = activated.clone();
+            let waiting = Arc::clone(&waiting);
             let _ = std::thread::Builder::new()
                 .name("wrk-notify-wait".into())
                 .spawn(move || {
+                    let wait = waiting.fetch_add(1, Ordering::SeqCst) < MAX_WAITING;
                     let body = shown.body.clone().unwrap_or_default();
                     let response = Notification::new()
                         .title(&shown.title)
                         .message(&body)
-                        .wait_for_click(true)
+                        .wait_for_click(wait)
                         .send();
+                    waiting.fetch_sub(1, Ordering::SeqCst);
                     match response {
                         Ok(NotificationResponse::Click)
                         | Ok(NotificationResponse::ActionButton(_)) => {
