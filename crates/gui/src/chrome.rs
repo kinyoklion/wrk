@@ -285,6 +285,21 @@ impl Workspace {
             .when(self.app.shell_passthrough, |bar| {
                 bar.child(chip("passthrough · F12", theme.ink.amber))
             })
+            .when(self.app.inbox_open_count() > 0, |bar| {
+                bar.child(
+                    div()
+                        .id("inbox-chip")
+                        .cursor_pointer()
+                        .child(chip(
+                            format!("inbox {}", self.app.inbox_open_count()),
+                            theme.ink.red,
+                        ))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.app.open_inbox_scoped(wrk::ui::inbox::Scope::All);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex_1()

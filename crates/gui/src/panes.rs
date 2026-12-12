@@ -315,30 +315,28 @@ impl Workspace {
         match current {
             Some(Tab::Markdown(_)) => self.render_document_pane(theme, focused, window, cx),
             Some(Tab::Claude(tab)) => {
-                if tab.pane.is_some() {
-                    return self.render_terminal(
-                        PaneTarget::Agent,
-                        Panel::Agent,
-                        focused,
-                        None,
-                        theme,
-                        cx,
-                    );
-                }
-                if let Some((_, exited)) = wrk::frontend::shown_exited_agent(&self.app) {
+                let strip = self.app.inbox_strip();
+                let pane = if tab.pane.is_some() {
+                    self.render_terminal(PaneTarget::Agent, Panel::Agent, focused, None, theme, cx)
+                } else if let Some((_, exited)) = wrk::frontend::shown_exited_agent(&self.app) {
                     let caption = exited.how.clone();
-                    return self.render_terminal(
+                    self.render_terminal(
                         PaneTarget::Agent,
                         Panel::Agent,
                         focused,
                         Some(caption),
                         theme,
                         cx,
-                    );
+                    )
+                } else {
+                    let text = wrk::frontend::agent_placeholder(&self.app, tab);
+                    let failed = matches!(tab.plugin_attach, wrk::PluginAttach::Failed(_));
+                    placeholder(text, failed, Panel::Agent, focused, theme, tab_hint(tab))
+                };
+                match strip {
+                    Some(strip) => self.with_inbox_strip(strip, pane, theme, cx),
+                    None => pane,
                 }
-                let text = wrk::frontend::agent_placeholder(&self.app, tab);
-                let failed = matches!(tab.plugin_attach, wrk::PluginAttach::Failed(_));
-                placeholder(text, failed, Panel::Agent, focused, theme, tab_hint(tab))
             }
             None => placeholder(
                 "No tabs. Press Alt+n or + for a new one.".into(),
@@ -349,6 +347,47 @@ impl Workspace {
                 None,
             ),
         }
+    }
+
+    /// `pane` under a slim bar listing its session's open inbox items, so
+    /// they stay in sight; clicking the bar opens the inbox on the session.
+    fn with_inbox_strip(
+        &self,
+        strip: wrk::inbox::app::InboxStrip,
+        pane: AnyElement,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = strip.text();
+        let scope = wrk::ui::inbox::Scope::Session(strip.project, strip.session_id);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("inbox-strip")
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .mb(px(4.0))
+                    .bg(theme.panel_solid(Panel::Agent))
+                    .border_l_4()
+                    .border_color(theme.ink.red)
+                    .text_color(theme.ink.red)
+                    .text_size(px(12.5))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .child(text)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.app.open_inbox_scoped(scope.clone());
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1().min_h_0().child(pane))
+            .into_any_element()
     }
 
     fn render_shell(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

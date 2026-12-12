@@ -115,6 +115,9 @@ exits 0 or 1 with the answer.
 | `wrk api show <widget>` | Shows a widget, starting it if needed. |
 | `wrk api hide` | Hides the widget on screen. |
 | `wrk api create <plugin> [field=value…] [--project P] [--no-open] [--json]` | Has a session plugin create a project or session, with the values its creation form takes (the form's field ids). Waits for the plugin, then prints `project`, `session` and the plugin's message (tab-separated, `-` when it didn't say). What it made opens in wrk once the plugin lists it, unless `--no-open`. `--project` names one of the plugin's listed projects to create from, as `Alt+n` inside it would. |
+| `wrk api inbox [--all] [--project P] [--session S] [--json]` | The inbox's open items (with `--all`, dismissed ones too), one per line: `id`, `kind` (`question` / `permission`), `project`, session name, `title` (tab-separated). `--session` takes the agent's session id. `--json` prints every field, `session_name` included. |
+| `wrk api inbox-dismiss <id>` | Dismisses an inbox item. |
+| `wrk api inbox-reply <id> [text…]` | Replies to an inbox item: types the text into its session and submits it, and closes the item. With no text arguments it reads stdin. When the session's agent isn't running, wrk opens it and sends the reply once it's ready (prints `held: …`). |
 
 Errors (an unknown session, a session that isn't running, …) print to stderr
 and exit non-zero.
@@ -155,6 +158,19 @@ printf '%s\n' '{"cmd":"sessions"}' | socat - "UNIX-CONNECT:$WRK_SOCK"
 | `{"cmd":"dismiss","id":1}` | `{}` |
 | `{"cmd":"show","widget":"prs"}` / `{"cmd":"hide"}` | `{}` |
 | `{"cmd":"create","plugin":"boxes","values":{"name":"review"},"project":"…","open":true}` | `{"project":"boxes/b1","session":"b1/review","message":"…"}`, once the plugin has answered |
+| `{"cmd":"inbox_items","all":false,"project":"…","session":"…"}` | `{"items":[{id,created_at,batch,kind,project,session_id,tab_name,session_name,title,body,reply?,dismissed?}]}` |
+| `{"cmd":"inbox_dismiss","id":"i-…"}` | `{}` |
+| `{"cmd":"inbox_reply","id":"i-…","text":"…"}` | `{"pending":false}` (sent) or `{"pending":true}` (held until the session is ready) |
+
+An agent session's own inbox requests carry its tab (`WRK_TAB`), and are what
+`wrk inbox add|list|resolve` send (a plugin relays the same lines for agents
+that can't reach the socket; see `docs/inbox.md`):
+
+| Request | Reply |
+|---|---|
+| `{"cmd":"inbox_add","tab":"tab0","title":"…","body":"…"}` | `{"id":"i-…"}` |
+| `{"cmd":"inbox_list","tab":"tab0"}` | `{"items":[{id,title,kind,created_at}]}`, the session's open items |
+| `{"cmd":"inbox_resolve","tab":"tab0","ids":["i-…"]}` | `{"resolved":N}`; ids that aren't the session's open items are ignored |
 
 Optional fields can be left out. A reply is `{"ok":true, …body}` or
 `{"ok":false,"error":"…"}`.

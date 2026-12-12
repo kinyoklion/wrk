@@ -404,6 +404,21 @@ impl Workspace {
                                 .child(note),
                         )
                     })
+                    .when_some(info.inbox.filter(|m| m.count > 0), |r, m| {
+                        let glyph = if m.permission { "⚠" } else { "?" };
+                        r.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.ink.red)
+                                .child(if m.count > 1 {
+                                    format!("{glyph}{}", m.count)
+                                } else {
+                                    glyph.to_string()
+                                }),
+                        )
+                    })
                     .when_some(info.pr, |r, pr| {
                         r.child(
                             div()

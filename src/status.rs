@@ -201,7 +201,12 @@ fn claude_dir() -> Result<PathBuf> {
 const SKILL_INSTALL_MARKER: &str = "installed by `wrk install-hooks`";
 
 /// Directory (= `/command`) names of the skills wrk installs.
-const SKILL_NAMES: &[&str] = &["wrk-view", "start-local-review", "end-local-review"];
+const SKILL_NAMES: &[&str] = &[
+    "wrk-view",
+    "start-local-review",
+    "end-local-review",
+    "wrk-inbox",
+];
 
 /// The skills wrk installs into `~/.claude/skills/<name>/SKILL.md`. Every command
 /// invokes `"$WRK_BIN"` — the path to the running instance, exported into each
@@ -213,6 +218,7 @@ fn skill_specs() -> Vec<(&'static str, String)> {
         ("wrk-view", view_skill_markdown()),
         ("start-local-review", review_start_skill_markdown()),
         ("end-local-review", review_end_skill_markdown()),
+        ("wrk-inbox", inbox_skill_markdown(InboxSkillFor::Claude)),
     ]
 }
 
@@ -243,6 +249,70 @@ diagram:\n\
    file rather than naming it).\n\
 2. Run `\"$WRK_BIN\" view <absolute-path>`.\n\
 3. Briefly confirm it is open.\n",
+        marker = marker_comment()
+    )
+}
+
+/// Which harness an inbox skill is written for (their frontmatter differs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InboxSkillFor {
+    Claude,
+    Kimi,
+}
+
+/// The `wrk-inbox` skill: post each question to the user's wrk inbox when
+/// stopping for them, and resolve the ones a reply answered.
+fn inbox_skill_markdown(harness: InboxSkillFor) -> String {
+    const WHEN: &str = "you are about to stop and need something from the user before you can continue (an answer, a decision, approval, or a review), and whenever the user replies while you have questions open in their wrk inbox";
+    let frontmatter = match harness {
+        InboxSkillFor::Claude => format!(
+            "description: Post your questions to the user's wrk inbox. Use when {WHEN}.\n\
+allowed-tools: Bash(\"$WRK_BIN\" inbox *)\n"
+        ),
+        InboxSkillFor::Kimi => format!(
+            "description: Post your questions to the user's wrk inbox. Use when {WHEN}.\n\
+whenToUse: When {WHEN}.\n"
+        ),
+    };
+    format!(
+        "---\n\
+name: wrk-inbox\n\
+{frontmatter}\
+---\n\
+{marker}\n\
+\n\
+# The wrk inbox\n\
+\n\
+The user runs several sessions at once in wrk and can't watch them all. The\n\
+inbox lists what each session needs from them, one item per question, until\n\
+it's answered. Your reply in this session stays the full record; the inbox\n\
+points the user at it.\n\
+\n\
+## When you stop with questions\n\
+\n\
+1. Write your questions in your reply as usual.\n\
+2. Then post **one item per question**:\n\
+\n\
+   ```sh\n\
+   \"$WRK_BIN\" inbox add \"Pick a migration strategy for users\" --body \"A: … B: …\"\n\
+   ```\n\
+\n\
+   - The title is one line that makes sense on its own, out of context\n\
+     (\"Pick a migration strategy for users\", not \"Question 2\").\n\
+   - Put the options and context in `--body` (markdown), or `--body-file PATH`.\n\
+   - Four questions are four items, so none gets lost when the user answers\n\
+     only some.\n\
+\n\
+Don't post when the work is simply done and nothing is needed from the user.\n\
+Outside wrk the command prints that nothing was done and exits 0; carry on.\n\
+\n\
+## When the user replies\n\
+\n\
+1. Run `\"$WRK_BIN\" inbox list` to see this session's open items (`id`, title).\n\
+2. Run `\"$WRK_BIN\" inbox resolve <id>…` for every item the reply answered.\n\
+   Leave the others open.\n\
+3. If any are still open when you next stop, list them briefly at the end of\n\
+   your reply (\"Still open: …\"). Don't post them again.\n",
         marker = marker_comment()
     )
 }
@@ -714,6 +784,7 @@ fn kimi_skill_specs() -> Vec<(&'static str, String)> {
         ("wrk-view", kimi_view_skill_markdown()),
         ("start-local-review", kimi_review_start_skill_markdown()),
         ("end-local-review", kimi_review_end_skill_markdown()),
+        ("wrk-inbox", inbox_skill_markdown(InboxSkillFor::Kimi)),
     ]
 }
 

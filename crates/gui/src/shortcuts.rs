@@ -108,6 +108,7 @@ commands![
     ShowSession9,
     PullRequests,
     ReceivedFiles,
+    Inbox,
     Plugins,
     Widgets,
     OpenLink,
@@ -146,6 +147,7 @@ impl Command {
             C::NextSession => G::NextClaudeTab,
             C::PullRequests => G::PullRequests,
             C::ReceivedFiles => G::ReceivedFiles,
+            C::Inbox => G::Inbox,
             C::Plugins => G::Plugins,
             C::Widgets => G::Widgets,
             C::OpenLink => G::OpenLinkPicker,
@@ -208,6 +210,7 @@ impl Command {
             C::ShowSession9 => "cmd-9",
             C::PullRequests => "cmd-shift-g",
             C::ReceivedFiles => "cmd-shift-j",
+            C::Inbox => "cmd-i",
             C::Plugins => "cmd-shift-i",
             C::Widgets => "cmd-shift-e",
             C::OpenLink => "cmd-shift-u",
@@ -451,6 +454,7 @@ pub fn menus(sessions: &[String], prs: bool) -> Vec<Menu> {
     if prs {
         session_items.push(item("Pull Requests…", C::PullRequests));
     }
+    session_items.push(item("Inbox…", C::Inbox));
     session_items.push(item("Received Files…", C::ReceivedFiles));
     session_items.push(item("Plugins…", C::Plugins));
     session_items.extend([
@@ -572,6 +576,7 @@ pub const KEY_LIST: &[(&str, &[Command])] = &[
     ("Open a document", &[Command::OpenDocument]),
     ("Browse for a project's folder", &[Command::BrowseFolder]),
     ("Pull requests", &[Command::PullRequests]),
+    ("Inbox", &[Command::Inbox]),
     ("Received files", &[Command::ReceivedFiles]),
     ("Plugins", &[Command::Plugins]),
     ("Links in the pane", &[Command::OpenLink]),

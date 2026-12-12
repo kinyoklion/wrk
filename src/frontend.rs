@@ -94,6 +94,7 @@ impl Runtime {
         }
         app.tick_prompts();
         let now = Instant::now();
+        happened |= app.tick_inbox(now);
         app.flush_pending_submits(now);
         app.notifications.expire(now);
         app.tick_widgets(body);

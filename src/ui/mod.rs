@@ -1,4 +1,5 @@
 pub mod form;
+pub mod inbox;
 pub mod input;
 pub mod modal;
 pub mod plugins;
@@ -75,6 +76,15 @@ pub(crate) fn agent_status(project: &Project, tab: &ClaudeTab) -> ProjectStatus 
     }
 }
 
+/// The markers session rows carry, by (project key, session id).
+#[derive(Debug, Clone, Default)]
+pub struct SessionMarkers {
+    /// The pull requests the session opened.
+    pub prs: HashMap<(String, String), crate::prs::PrMarker>,
+    /// Its open inbox items.
+    pub inbox: HashMap<(String, String), crate::inbox::app::InboxMarker>,
+}
+
 /// What the sidebar lists under `project`: its live tabs (each agent with its
 /// status) when loaded, else its persisted session list — so a project's
 /// sessions are listed, and searchable, before it is opened. `is_active` marks
@@ -83,10 +93,23 @@ pub(crate) fn project_view(
     sessions: &HashMap<String, ProjectSession>,
     project: &Project,
     is_active: bool,
-    prs: &HashMap<(String, String), crate::prs::PrMarker>,
+    markers: &SessionMarkers,
 ) -> ProjectView {
     let pr = |session_id: Option<&String>| {
-        session_id.and_then(|id| prs.get(&(project.name.clone(), id.clone())).copied())
+        session_id.and_then(|id| {
+            markers
+                .prs
+                .get(&(project.name.clone(), id.clone()))
+                .copied()
+        })
+    };
+    let inbox = |session_id: Option<&String>| {
+        session_id.and_then(|id| {
+            markers
+                .inbox
+                .get(&(project.name.clone(), id.clone()))
+                .copied()
+        })
     };
     match sessions.get(&project.name) {
         Some(session) => {
@@ -106,6 +129,10 @@ pub(crate) fn project_view(
                         active: is_active && i == session.active_tab,
                         pr: match tab {
                             Tab::Claude(c) => pr(c.session_id.as_ref()),
+                            Tab::Markdown(_) => None,
+                        },
+                        inbox: match tab {
+                            Tab::Claude(c) => inbox(c.session_id.as_ref()),
                             Tab::Markdown(_) => None,
                         },
                         note: match tab {
@@ -134,6 +161,7 @@ pub(crate) fn project_view(
                         ),
                         active: false,
                         pr: pr(sr.session_id.as_ref()),
+                        inbox: inbox(sr.session_id.as_ref()),
                         note: crate::remote::listed_note(project, sr.session_id.as_deref()),
                         nested: false,
                     };
@@ -151,6 +179,7 @@ pub(crate) fn project_view(
                             kind: SessionKind::Markdown,
                             active: false,
                             pr: None,
+                            inbox: None,
                             note: None,
                             nested: false,
                         };
@@ -305,6 +334,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     frame.set_cursor_position(cursor);
                 }
             }
+            ModalState::Inbox(m) => {
+                if let Some(cursor) = m.render(area, frame.buffer_mut(), &theme) {
+                    frame.set_cursor_position(cursor);
+                }
+            }
             ModalState::Plugins(m) => m.render(area, frame.buffer_mut(), &theme),
             ModalState::ContextMenu(m) => m.render(area, frame.buffer_mut(), &theme),
         }
@@ -407,6 +441,17 @@ fn draw_primary_pane(frame: &mut Frame, area: Rect, focused: bool, app: &mut App
             ),
             Style::default().fg(theme.error),
         ));
+    }
+    // The shown session's open inbox items, in the top border, so they stay
+    // in sight while you talk to it.
+    if let Some(strip) = app.inbox_strip() {
+        let room = (area.width as usize).saturating_sub(12);
+        if room > 8 {
+            block = block.title(Line::styled(
+                truncate_to_width(&format!(" {} ", strip.text()), room),
+                Style::default().fg(theme.status_attention),
+            ));
+        }
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -782,6 +827,8 @@ struct StatusView<'a> {
     layout_label: &'a str,
     passthrough: bool,
     select: bool,
+    /// Open inbox items (a chip while there are any).
+    inbox: usize,
     msg: StatusMsg,
 }
 
@@ -816,6 +863,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         layout_label,
         passthrough: app.shell_passthrough,
         select: app.select_mode,
+        inbox: app.inbox_open_count(),
         msg,
     };
     let spans = compose_status(&app.theme, &view, area.width as usize);
@@ -850,6 +898,10 @@ fn compose_status(theme: &Theme, v: &StatusView, width: usize) -> Vec<Span<'stat
     }
     if v.select {
         mandatory += cell_width("[select] ");
+    }
+    let inbox_chip = format!("[inbox {}] ", v.inbox);
+    if v.inbox > 0 {
+        mandatory += cell_width(&inbox_chip);
     }
 
     // Optional context, added only if the shortest message still fits after.
@@ -906,6 +958,14 @@ fn compose_status(theme: &Theme, v: &StatusView, width: usize) -> Vec<Span<'stat
             Style::default()
                 .fg(theme.accent_fg)
                 .bg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if v.inbox > 0 {
+        spans.push(Span::styled(
+            inbox_chip,
+            Style::default()
+                .fg(theme.status_attention)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -1052,6 +1112,8 @@ pub enum ModalState {
     ReceivedFiles(received::ReceivedListModal),
     /// The list of plugin daemons (`Alt+k`).
     Plugins(plugins::PluginListModal),
+    /// What sessions need from the user (`Alt+i`).
+    Inbox(inbox::InboxModal),
     /// A context menu (a right-click, or `m` in the sidebar).
     ContextMenu(crate::menu::ContextMenu),
 }
@@ -1069,6 +1131,7 @@ impl ModalState {
             ModalState::PluginForm(m) => m.text_focused(),
             ModalState::PullRequests(m) => m.filtering,
             ModalState::ReceivedFiles(m) => m.filtering,
+            ModalState::Inbox(m) => m.filtering || m.replying.is_some(),
             ModalState::ConfirmDelete(_)
             | ModalState::ConfirmUnload(_)
             | ModalState::ConfirmQuit(_)
@@ -1118,6 +1181,16 @@ impl ModalState {
                 }
                 hit
             }
+            ModalState::Inbox(m) => {
+                if m.replying.as_mut().is_some_and(|r| r.click(col, row)) {
+                    return true;
+                }
+                let hit = m.query.click(col, row);
+                if hit {
+                    m.filtering = true;
+                }
+                hit
+            }
             ModalState::ConfirmDelete(_)
             | ModalState::ConfirmUnload(_)
             | ModalState::ConfirmQuit(_)
@@ -1151,6 +1224,7 @@ mod tests {
             layout_label: "split",
             passthrough: false,
             select: false,
+            inbox: 0,
             msg: hint(&["FULL panes tabs layout quit", "MED tabs quit", "quit"]),
         };
         let spans = compose_status(&theme, &v, 200);
@@ -1172,6 +1246,7 @@ mod tests {
             layout_label: "split",
             passthrough: false,
             select: false,
+            inbox: 0,
             msg: hint(&[
                 "FULL hint that is definitely too wide",
                 "panes quit",
@@ -1198,6 +1273,7 @@ mod tests {
             layout_label: "tabs",
             passthrough: true,
             select: true,
+            inbox: 0,
             msg: hint(&["a long hint that will not fit here", "quit"]),
         };
         let width = 40;
@@ -1218,6 +1294,7 @@ mod tests {
             layout_label: "split",
             passthrough: false,
             select: false,
+            inbox: 0,
             msg: StatusMsg::Error("error: something went badly wrong here".into()),
         };
         let width = 20;
@@ -1267,6 +1344,7 @@ mod render_check {
                 layout_label: "split",
                 passthrough: false,
                 select: false,
+                inbox: 0,
                 msg: StatusMsg::Hint(tiers.clone()),
             };
             let line = Line::from(compose_status(&theme, &v, width as usize));

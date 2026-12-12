@@ -58,6 +58,8 @@ pub enum GlobalAction {
     ReceivedFiles,
     /// List the plugin daemons, to restart or stop one.
     Plugins,
+    /// What sessions need from the user.
+    Inbox,
 }
 
 impl GlobalAction {
@@ -92,6 +94,7 @@ impl GlobalAction {
             Self::PullRequests => "Alt+g",
             Self::ReceivedFiles => "Alt+j",
             Self::Plugins => "Alt+k",
+            Self::Inbox => "Alt+i",
         }
     }
 
@@ -125,6 +128,7 @@ impl GlobalAction {
         Self::PullRequests,
         Self::ReceivedFiles,
         Self::Plugins,
+        Self::Inbox,
     ];
 }
 
@@ -383,6 +387,7 @@ fn action_name(a: GlobalAction) -> &'static str {
         GlobalAction::PullRequests => "pull_requests",
         GlobalAction::ReceivedFiles => "received_files",
         GlobalAction::Plugins => "plugins",
+        GlobalAction::Inbox => "inbox",
     }
 }
 

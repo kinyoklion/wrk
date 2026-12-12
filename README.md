@@ -102,6 +102,14 @@ Linux-first, native rendering (via your terminal), built on
   checks, review and session. wrk polls open PRs with `gh pr view` every five
   minutes (so `gh` must be installed and signed in); a session plugin can
   report its own sessions' PRs too. See [Pull requests](#pull-requests).
+- **An inbox of what sessions need from you** — an agent that stops with
+  questions posts each one to wrk's inbox (`wrk inbox add`, taught by the
+  `wrk-inbox` skill), and a permission prompt posts one too. **`Alt+i`** lists
+  them across projects, grouped by session: jump to the session, reply (typed
+  into it as a prompt), or dismiss. The shown session's open questions sit in
+  its pane's top border so they don't scroll out of sight, and its sidebar row
+  gets a `?`. Kept in `~/.local/state/wrk/inbox.json`, shared by `wrk` and
+  `wrk-gui`. See [Inbox](#inbox).
 - **Mouse**: click panes / tabs / projects to focus, double-click a project to
   open it, scroll wheel paginates the alacritty scrollback (10k lines) and
   scrolls the project list when the pointer is over it.
@@ -193,7 +201,7 @@ Keyboard (`shortcuts` in `gui.toml`):
   ⌘V, ⌘= / ⌘- / ⌘0, ⌘, settings — and the rest are ⇧⌘ plus the TUI's letter
   (`Alt+g` → ⇧⌘G pull requests, ⇧⌘J received files, ⇧⌘E widgets, ⇧⌘U links,
   ⇧⌘P send files), except ⇧⌘I for the plugin list (`Alt+k`), since ⇧⌘K
-  clears a notification.
+  clears a notification, and ⌘I for the inbox (`Alt+i`).
   Option belongs to the terminal: by default the left Option key sends Meta
   (readline's word motion, Claude Code's Option+Enter) and the right one types
   characters (é, ∫); `option_as_alt = "none" | "left" | "right" | "both"`.
@@ -314,7 +322,8 @@ wrk-md --print --width 80 F # force a wrap width for --print (else terminal widt
 | `wrk notify <message> [--error]` | show a message in the running wrk's status bar (from inside a pane) |
 | `wrk install-hooks` | install wrk's status hooks + skills for each enabled harness (Claude → `~/.claude`; Kimi → `~/.kimi-code`) |
 | `wrk uninstall-hooks` | remove them from every harness |
-| `wrk api …` | drive the running wrk from a widget or script: `sessions`, `send`, `focus`, `banner`, `dismiss`, `show`, `hide`, `create` (a plugin's creation form, filled in by the caller) (see [docs/widgets.md](docs/widgets.md)) |
+| `wrk api …` | drive the running wrk from a widget or script: `sessions`, `send`, `focus`, `banner`, `dismiss`, `show`, `hide`, `create` (a plugin's creation form, filled in by the caller), `inbox`, `inbox-dismiss`, `inbox-reply` (see [docs/widgets.md](docs/widgets.md)) |
+| `wrk inbox add <title> [--body T \| --body-file F]` / `list` / `resolve <id>…` | from an agent session: post a question to the user's inbox, list this session's open ones, mark some answered (see [Inbox](#inbox)); does nothing outside wrk |
 
 ### Letting Claude open files
 
@@ -362,6 +371,7 @@ back in the status bar. Plugins speak the same socket protocol directly: a
 | `Alt+p` | send local files into the focused remote tab's or shell's session (a plugin's, with `put`) |
 | `Alt+g` | list the pull requests sessions opened (see [Pull requests](#pull-requests)) |
 | `Alt+j` | list the files sessions sent you: open, reveal in the file manager, or view one |
+| `Alt+i` | the inbox: what sessions need from you (see [Inbox](#inbox)); scoped to the shown session while its strip shows |
 | `Alt+k` | list the plugin daemons (running? which pid? started by wrk?) and restart or stop one (see [Session plugins](#session-plugins)) |
 
 **Shell-pane passthrough.** When toggled on, wrk forwards every key (including
@@ -584,6 +594,7 @@ clear_notification       = "Alt+c"
 send_files               = "Alt+p"   # send local files to a remote session
 pull_requests            = "Alt+g"   # the pull requests sessions opened
 received_files           = "Alt+j"   # the files sessions sent you
+inbox                    = "Alt+i"   # what sessions need from you
 plugins                  = "Alt+k"   # the plugin daemons: restart or stop one
 
 # Pull requests sessions open (see "Pull requests").
@@ -591,6 +602,14 @@ plugins                  = "Alt+k"   # the plugin daemons: restart or stop one
 enabled = true   # record and show them
 poll    = "5m"   # how often open PRs' status is asked of `gh`
 keep    = "90d"  # how long a merged or closed PR is kept (s, m, h, d, w)
+
+# The inbox (see "Inbox").
+[inbox]
+enabled     = true   # take and show items
+permissions = true   # a permission prompt makes an item
+banner      = true   # a new batch of items posts a notification banner
+keep        = "30d"  # how long dismissed items are kept
+arm_for     = "30m"  # how long an item you jumped from waits for your answer
 
 # Notification banners as desktop notifications too, while wrk isn't focused
 # (see docs/widgets.md). The TUI needs a terminal that reports focus.
@@ -632,9 +651,9 @@ provider config) and Kimi skills into `~/.kimi-code/skills/`. Note that Kimi
 the idle-time status heuristic; the entries are installed and ready for when a
 future Kimi build honors them.
 
-`install-hooks` also installs three **skills** into `~/.claude/skills/`:
-`wrk-view` (open a file), and `start-local-review` / `end-local-review` (the code
-review below).
+`install-hooks` also installs four **skills** into `~/.claude/skills/`:
+`wrk-view` (open a file), `wrk-inbox` (post questions to the inbox), and
+`start-local-review` / `end-local-review` (the code review below).
 
 ### Pull requests
 
@@ -666,6 +685,43 @@ A session plugin that advertises `prs` reports its own sessions' PRs (asked
 alongside its project listing, held in memory, and not polled by wrk), and
 they're listed and marked exactly like local ones. Set `[prs] enabled = false`
 to turn all of this off.
+
+### Inbox
+
+When an agent stops needing something from you, the `wrk-inbox` skill has it
+write its questions in the session as usual and then post **one item per
+question** with `wrk inbox add "<title>" --body "<detail>"`. When you reply,
+it runs `wrk inbox list` and `wrk inbox resolve <id>…` for the ones you
+answered, and repeats any still open at the end of its next reply. A
+permission prompt (the `Notification` hook) makes an item too, which clears
+itself on the session's next status report. A new batch posts one
+notification banner ("main: 3 questions"), taken down once its items are
+closed.
+
+**`Alt+i`** opens the list: permission prompts first, then each session with
+open items under its own heading, and the selected item's text below. While
+the shown agent tab has open items, they're listed in its pane's top border
+(a bar above it in `wrk-gui`); `Alt+i` there, or a click on them, opens the
+list scoped to that session.
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` (or `j` / `k`) | move |
+| `Enter` (or `o`) | jump to the item's session. Your next prompt to it (within `[inbox] arm_for`, 30 minutes) closes that item as answered; the others stay open |
+| `r` | reply: typed into the session and sent, closing the item. A session that isn't running is opened, and the reply is sent once its agent is ready |
+| `d` | dismiss (restore, in the dismissed view); on a session heading, press twice to dismiss its open items |
+| `p` / `s` | show only this item's project / session; again to show all |
+| `a` | show dismissed items too, with how they were closed |
+| `/` | filter by text; `Enter` keeps it, `Esc` clears it |
+| `PgUp` / `PgDn` | scroll the item's text |
+| `Esc` / `q` | close |
+
+The inbox lives in `$XDG_STATE_HOME/wrk/inbox.json` (default
+`~/.local/state/wrk/inbox.json`). `wrk` and `wrk-gui` can run at once: each
+change is applied under a lock to a fresh read of the file, and each instance
+picks up the other's changes within a second. Dismissed items are removed
+after `[inbox] keep` (30 days). Agents in a plugin's sessions post the same
+`inbox_add` line through the plugin; see `docs/inbox.md`.
 
 ### Session plugins
 
