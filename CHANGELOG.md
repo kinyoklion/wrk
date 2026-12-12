@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.1.19](https://github.com/kinyoklion/wrk/compare/wrk-v0.1.18...wrk-v0.1.19) (2026-12-12)
+
+### Features
+
+* add an inbox of what sessions need from the user (#175) ([#175](https://github.com/kinyoklion/wrk/issues/175))
+* tell a plugin how its file offer ended, let offers expire, and take offers from a shell pane (#174) ([#174](https://github.com/kinyoklion/wrk/issues/174)) ([#170](https://github.com/kinyoklion/wrk/issues/170)) ([#173](https://github.com/kinyoklion/wrk/issues/173))
+* **gui:** open the add dialog's folder chooser with ⌘O / Ctrl+O (#169) (#172) ([#169](https://github.com/kinyoklion/wrk/issues/169)) ([#172](https://github.com/kinyoklion/wrk/issues/172))
+* show notification banners as desktop notifications when wrk isn't focused (#171) ([#171](https://github.com/kinyoklion/wrk/issues/171)) ([#165](https://github.com/kinyoklion/wrk/issues/165))
+* list plugin daemons and restart or stop one (#170) ([#170](https://github.com/kinyoklion/wrk/issues/170)) ([#164](https://github.com/kinyoklion/wrk/issues/164))
+* let a failed plugin listing offer actions on its group heading (#168) ([#168](https://github.com/kinyoklion/wrk/issues/168)) ([#163](https://github.com/kinyoklion/wrk/issues/163))
+* **gui:** pick the add-project directory in the system folder chooser (#166) ([#166](https://github.com/kinyoklion/wrk/issues/166)) ([#158](https://github.com/kinyoklion/wrk/issues/158))
+* move the cursor in text fields with the keyboard or the mouse (#162) ([#162](https://github.com/kinyoklion/wrk/issues/162)) ([#157](https://github.com/kinyoklion/wrk/issues/157))
+* offer to create a missing directory when adding a project (#160) ([#160](https://github.com/kinyoklion/wrk/issues/160)) ([#156](https://github.com/kinyoklion/wrk/issues/156)) ([#159](https://github.com/kinyoklion/wrk/issues/159))
+* remember open documents, nest them under their session, and list received files (#159) ([#159](https://github.com/kinyoklion/wrk/issues/159)) ([#155](https://github.com/kinyoklion/wrk/issues/155))
+* **gui:** close tabs with the mouse from a × on tab chips and sidebar rows (#154) ([#154](https://github.com/kinyoklion/wrk/issues/154)) ([#152](https://github.com/kinyoklion/wrk/issues/152))
+* **gui:** run wrk-gui on macOS, as a Mac app (#143) ([#143](https://github.com/kinyoklion/wrk/issues/143))
+* context menus, and plugin actions in them (#140) ([#140](https://github.com/kinyoklion/wrk/issues/140)) ([#138](https://github.com/kinyoklion/wrk/issues/138))
+* **gui:** add wrk-gui, a GPUI desktop window over the same core (#135) ([#135](https://github.com/kinyoklion/wrk/issues/135))
+* **plugins:** let listing plugins add notes to sessions and the group heading (#134) ([#134](https://github.com/kinyoklion/wrk/issues/134)) ([#133](https://github.com/kinyoklion/wrk/issues/133))
+* **prs:** Enter opens the PR in the browser, s shows its session (#132) ([#132](https://github.com/kinyoklion/wrk/issues/132)) ([#131](https://github.com/kinyoklion/wrk/issues/131))
+* offer to install new agent hooks on launch (#130) ([#130](https://github.com/kinyoklion/wrk/issues/130))
+* **plugins:** let plugins confirm closing a listed tab (#129) ([#129](https://github.com/kinyoklion/wrk/issues/129))
+* **prs:** track the pull requests sessions open (#126) ([#126](https://github.com/kinyoklion/wrk/issues/126))
+
+### Bug Fixes
+
+* **gui:** lay document tables out from their content, and add a full-width toggle (#153) ([#153](https://github.com/kinyoklion/wrk/issues/153)) ([#151](https://github.com/kinyoklion/wrk/issues/151))
+* **gui:** use the login shell's environment when started from a desktop menu (#150) ([#150](https://github.com/kinyoklion/wrk/issues/150))
+* **gui:** grab the sidebar edge and split divider on their line (#149) ([#149](https://github.com/kinyoklion/wrk/issues/149))
+* **gui:** tell a wheel from a trackpad, each with its own speed (#148) ([#148](https://github.com/kinyoklion/wrk/issues/148))
+* **gui:** even out wheel scrolling across platforms and make it adjustable (#147) ([#147](https://github.com/kinyoklion/wrk/issues/147)) ([#146](https://github.com/kinyoklion/wrk/issues/146))
+* **gui:** make the sidebar's + buttons and filter field behave (#145) ([#145](https://github.com/kinyoklion/wrk/issues/145)) ([#144](https://github.com/kinyoklion/wrk/issues/144))
+* **gui:** keep sidebar rows at their own height so the list scrolls (#142) ([#142](https://github.com/kinyoklion/wrk/issues/142)) ([#141](https://github.com/kinyoklion/wrk/issues/141))
+* **gui:** underline the link under the pointer (#139) ([#139](https://github.com/kinyoklion/wrk/issues/139)) ([#137](https://github.com/kinyoklion/wrk/issues/137))
+* **markdown:** update carcimaid to 0.1.6, which drops empty SVG rects (#136) ([#136](https://github.com/kinyoklion/wrk/issues/136)) ([#7](https://github.com/kinyoklion/wrk/issues/7))
+
 ## [0.1.18](https://github.com/kinyoklion/wrk/compare/wrk-v0.1.17...wrk-v0.1.18) (2026-12-01)
 
 ### Features
