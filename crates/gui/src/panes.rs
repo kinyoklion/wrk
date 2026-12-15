@@ -449,10 +449,11 @@ impl Workspace {
             link: self
                 .link_hover
                 .as_ref()
-                .filter(|(t, _, _)| *t == target)
-                .map(|(_, row, cols)| (*row, cols.clone())),
+                .filter(|(t, _)| *t == target)
+                .map(|(_, spans)| spans.clone())
+                .unwrap_or_default(),
         };
-        let on_link = paint.link.is_some();
+        let on_link = !paint.link.is_empty();
         let id = match target {
             PaneTarget::Agent => "agent-pane",
             PaneTarget::Shell => "shell-pane",
@@ -699,7 +700,7 @@ impl Workspace {
         self.pointer_pane = Some(target);
         let link = if ctrl && self.drag.is_none() {
             self.link_under(target, position)
-                .map(|(row, cols)| (target, row, cols))
+                .map(|spans| (target, spans))
         } else {
             None
         };
@@ -714,22 +715,19 @@ impl Workspace {
         if self.pointer_pane == Some(target) {
             self.pointer_pane = None;
         }
-        if self
-            .link_hover
-            .as_ref()
-            .is_some_and(|(t, _, _)| *t == target)
-        {
+        if self.link_hover.as_ref().is_some_and(|(t, _)| *t == target) {
             self.link_hover = None;
             cx.notify();
         }
     }
 
-    /// The viewport row and columns of the link at `position` in a terminal.
+    /// The viewport rows and columns of the link at `position` in a
+    /// terminal (several rows when it wraps).
     fn link_under(
         &self,
         target: PaneTarget,
         position: Point<Pixels>,
-    ) -> Option<(usize, std::ops::Range<usize>)> {
+    ) -> Option<Vec<(usize, std::ops::Range<usize>)>> {
         let bounds = self.bounds.of(target)?;
         if !bounds.contains(&position) {
             return None;
@@ -737,7 +735,9 @@ impl Workspace {
         let metrics = self.metrics.as_ref()?;
         let pane = self.pane(target)?;
         let (col, row) = metrics.cell_at(bounds, position, pane.size());
-        pane.url_span_at(col, row).map(|cols| (row, cols))
+        pane.link_at(col, row)
+            .map(|link| link.spans)
+            .filter(|spans| !spans.is_empty())
     }
 }
 

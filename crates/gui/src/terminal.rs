@@ -117,9 +117,9 @@ pub struct TermPaint {
     pub bounds_out: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Text drawn dimmed (an exited agent's last screen).
     pub faded: bool,
-    /// The link under the pointer while Ctrl is held (a row and its
-    /// columns), underlined: Ctrl+click opens it.
-    pub link: Option<(usize, Range<usize>)>,
+    /// The link under the pointer while Ctrl is held (each row it is on,
+    /// with its columns there), underlined: Ctrl+click opens it.
+    pub link: Vec<(usize, Range<usize>)>,
 }
 
 pub fn terminal_element(paint: TermPaint) -> impl IntoElement {
@@ -227,8 +227,8 @@ fn paint_grid(paint: &TermPaint, bounds: Bounds<Pixels>, window: &mut Window, cx
         let mut style = style_of(cell, colors, &snap.palette, paint.faded);
         if paint
             .link
-            .as_ref()
-            .is_some_and(|(r, cols)| *r == row && cols.contains(&col))
+            .iter()
+            .any(|(r, cols)| *r == row && cols.contains(&col))
         {
             style.underline = true;
         }

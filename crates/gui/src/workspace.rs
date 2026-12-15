@@ -103,6 +103,10 @@ impl PaneBounds {
     }
 }
 
+/// Where a terminal link is drawn: each viewport row it is on, with its
+/// columns there.
+pub type LinkSpans = Vec<(usize, std::ops::Range<usize>)>;
+
 pub struct Workspace {
     pub app: App,
     runtime: Runtime,
@@ -117,10 +121,11 @@ pub struct Workspace {
     pub body: Rect,
     pub drag: Option<Drag>,
     /// The terminal under the pointer, and the link in it underlined while
-    /// the link modifier is held (its viewport row and columns): ⌘+click on
-    /// a Mac, Ctrl+click elsewhere, opens it.
+    /// the link modifier is held (its viewport rows, each with its columns
+    /// there — a wrapped link takes several): ⌘+click on a Mac, Ctrl+click
+    /// elsewhere, opens it.
     pub pointer_pane: Option<PaneTarget>,
-    pub link_hover: Option<(PaneTarget, usize, std::ops::Range<usize>)>,
+    pub link_hover: Option<(PaneTarget, LinkSpans)>,
     /// Where the open context menu was asked for (window coordinates).
     pub menu_at: Option<gpui::Point<Pixels>>,
     /// The window's size, as last laid out.
