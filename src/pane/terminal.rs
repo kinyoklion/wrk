@@ -512,58 +512,83 @@ impl PtyPane {
     /// position, where (col, row) are 0-indexed within the terminal's visible
     /// area (i.e. relative to the inner pane rect, not the screen).
     pub fn url_at(&self, col: usize, row: usize) -> Option<String> {
-        let term = self.term.lock().ok()?;
-        let grid = term.grid();
-        let display_offset = grid.display_offset();
-        if row >= term.screen_lines() || col >= term.columns() {
-            return None;
-        }
-        let gp = viewport_to_point(display_offset, Point::new(row, Column(col)));
-        let cell = &grid[gp];
-
-        if let Some(link) = cell.hyperlink() {
-            let uri = link.uri().to_owned();
-            if !uri.is_empty() {
-                return Some(uri);
-            }
-        }
-
-        // Fall back to scanning the text on this line for a plain URL.
-        let cols = term.columns();
-        let line_chars: Vec<char> = (0..cols)
-            .map(|c| grid[viewport_to_point(display_offset, Point::new(row, Column(c)))].c)
-            .collect();
-        find_url_at(&line_chars, col)
+        self.link_at(col, row).map(|link| link.url)
     }
 
-    /// The columns of viewport row `row` taken by the link [`Self::url_at`]
-    /// finds at `(col, row)`: an OSC 8 hyperlink's run of cells, or a plain
-    /// URL's text. For drawing the link under the pointer.
-    pub fn url_span_at(&self, col: usize, row: usize) -> Option<std::ops::Range<usize>> {
+    /// The link at viewport cell `(col, row)` and where it is drawn: an OSC 8
+    /// hyperlink's run of cells, or a plain URL's text — followed across the
+    /// rows it wraps onto, whether the terminal wrapped it or the program
+    /// broke it itself (as Claude Code does; see [`continuation`]).
+    pub fn link_at(&self, col: usize, row: usize) -> Option<Link> {
         let term = self.term.lock().ok()?;
         let grid = term.grid();
         let display_offset = grid.display_offset();
-        if row >= term.screen_lines() || col >= term.columns() {
+        let cols = term.columns();
+        let screen = term.screen_lines();
+        if row >= screen || col >= cols {
             return None;
         }
-        let cols = term.columns();
-        let at = |c: usize| &grid[viewport_to_point(display_offset, Point::new(row, Column(c)))];
-        if let Some(link) = at(col).hyperlink()
+        let at = |line: i32, c: usize| &grid[Point::new(Line(line), Column(c))];
+        // Grid line of viewport row 0, and the lines a link may run onto.
+        let top = viewport_to_point(display_offset, Point::new(0, Column(0)))
+            .line
+            .0;
+        let first = (top - LINK_REACH as i32).max(grid.topmost_line().0);
+        let last = (top + (screen + LINK_REACH) as i32 - 1).min(grid.bottommost_line().0);
+        let line = top + row as i32;
+        let to_view = |line: i32| usize::try_from(line - top).ok().filter(|r| *r < screen);
+
+        if let Some(link) = at(line, col).hyperlink()
             && !link.uri().is_empty()
         {
-            let same = |c: usize| at(c).hyperlink().as_ref() == Some(&link);
-            let mut start = col;
-            while start > 0 && same(start - 1) {
-                start -= 1;
+            let same = |l: i32, c: usize| at(l, c).hyperlink().as_ref() == Some(&link);
+            let run = |l: i32, from: usize| {
+                let mut start = from;
+                while start > 0 && same(l, start - 1) {
+                    start -= 1;
+                }
+                let mut end = from + 1;
+                while end < cols && same(l, end) {
+                    end += 1;
+                }
+                start..end
+            };
+            let mut spans = vec![(line, run(line, col))];
+            // The same link carried on from the row above, or onto the next.
+            let mut l = line;
+            while l > first && spans[0].1.start == 0 && same(l - 1, cols - 1) {
+                l -= 1;
+                spans.insert(0, (l, run(l, cols - 1)));
             }
-            let mut end = col + 1;
-            while end < cols && same(end) {
-                end += 1;
+            let mut l = line;
+            while l < last && spans[spans.len() - 1].1.end == cols && same(l + 1, 0) {
+                l += 1;
+                spans.push((l, run(l, 0)));
             }
-            return Some(start..end);
+            return Some(Link {
+                url: link.uri().to_owned(),
+                spans: spans
+                    .into_iter()
+                    .filter_map(|(l, cols)| Some((to_view(l)?, cols)))
+                    .collect(),
+            });
         }
-        let line_chars: Vec<char> = (0..cols).map(|c| at(c).c).collect();
-        find_url_span(&line_chars, col).map(|(span, _)| span)
+
+        let rows: Vec<TextRow> = (first..=last)
+            .map(|l| TextRow {
+                chars: (0..cols).map(|c| at(l, c).c).collect(),
+                soft_wrap: at(l, cols - 1).flags.contains(Flags::WRAPLINE),
+            })
+            .collect();
+        let link = find_wrapped_url(&rows, (line - first) as usize, col)?;
+        Some(Link {
+            url: link.url,
+            spans: link
+                .spans
+                .into_iter()
+                .filter_map(|(r, cols)| Some((to_view(first + r as i32)?, cols)))
+                .collect(),
+        })
     }
 
     /// Collect every URL visible in this pane's grid plus full scrollback,
@@ -591,15 +616,40 @@ impl PtyPane {
             out.len() < URL_COLLECT_CAP
         };
 
+        // Every line's text, so a URL wrapped across lines reads whole.
+        let rows: Vec<TextRow> = (top..=bottom)
+            .map(|l| TextRow {
+                chars: (0..cols)
+                    .map(|c| grid[Point::new(Line(l), Column(c))].c)
+                    .collect(),
+                soft_wrap: grid[Point::new(Line(l), Column(cols - 1))]
+                    .flags
+                    .contains(Flags::WRAPLINE),
+            })
+            .collect();
+        // Lines a URL runs on to, chained: the text of each chain is scanned
+        // once, from the line it ends on.
+        let mut text_of = vec![None; rows.len()];
+        let mut i = 0;
+        while i < rows.len() {
+            let mut chars = rows[i].chars.clone();
+            let mut j = i;
+            while let Some((end, start)) = continuation(&rows, j) {
+                chars.truncate(chars.len() - (rows[j].chars.len() - end - 1));
+                chars.extend_from_slice(&rows[j + 1].chars[start..]);
+                j += 1;
+            }
+            text_of[j] = Some(chars);
+            i = j + 1;
+        }
+
         // Walk bottom-up so the most recent URLs come first.
-        'outer: for line_i in (top..=bottom).rev() {
-            let line = Line(line_i);
+        'outer: for row_i in (0..rows.len()).rev() {
+            let line = Line(top + row_i as i32);
             // Track contiguous OSC 8 hyperlink runs so we record each one once.
             let mut prev_uri: Option<String> = None;
-            let mut chars: Vec<char> = Vec::with_capacity(cols);
             for c in 0..cols {
                 let cell = &grid[Point::new(line, Column(c))];
-                chars.push(cell.c);
                 let cur_uri = cell.hyperlink().map(|h| h.uri().to_owned());
                 match (&prev_uri, &cur_uri) {
                     (Some(prev), Some(cur)) if prev == cur => {}
@@ -610,9 +660,11 @@ impl PtyPane {
                 }
                 prev_uri = cur_uri;
             }
-            for url in scan_line(&chars) {
-                if !push(url, &mut out, &mut seen) {
-                    break 'outer;
+            if let Some(chars) = &text_of[row_i] {
+                for url in scan_line(chars) {
+                    if !push(url, &mut out, &mut seen) {
+                        break 'outer;
+                    }
                 }
             }
         }
@@ -887,9 +939,138 @@ fn map_named(n: NamedColor, is_fg: bool) -> Color {
 
 const URL_COLLECT_CAP: usize = 500;
 
+/// A link in a pane: what it opens and where it is drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub url: String,
+    /// The viewport rows it is on, top first, each with the columns it takes
+    /// there. Rows scrolled out of view are left out.
+    pub spans: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+/// How many rows above and below the viewport a link is followed onto.
+const LINK_REACH: usize = 16;
+
+/// How close to the right edge a row's text must reach for a URL ending
+/// there to be taken as broken onto the next row by the program. Claude Code
+/// wraps a word too long for its line at its own width, a column or two
+/// short of the terminal's.
+const WRAP_EDGE: usize = 3;
+
+/// One row of a terminal's text.
+#[derive(Debug, Clone)]
+struct TextRow {
+    chars: Vec<char>,
+    /// The terminal wrapped the row onto the next (it ran past the edge).
+    soft_wrap: bool,
+}
+
+/// Whether URL text at the end of `rows[r]` carries on onto the next row:
+/// `(the last column of it on this row, the first on the next)`.
+///
+/// A row the terminal wrapped carries on at the next row's start. A program
+/// that lays out its own text (Claude Code) breaks a URL too long for its
+/// line with a newline and indents the rest, so the terminal never knows: a
+/// row whose text ends in URL characters within [`WRAP_EDGE`] of the edge
+/// carries on where the next row's text starts, when that is URL characters
+/// too and does not start a URL of its own.
+fn continuation(rows: &[TextRow], r: usize) -> Option<(usize, usize)> {
+    let row = rows.get(r)?;
+    let next = rows.get(r + 1)?;
+    if row.soft_wrap {
+        let end = row.chars.len().checked_sub(1)?;
+        return (is_url_char(row.chars[end])
+            && next.chars.first().is_some_and(|c| is_url_char(*c)))
+        .then_some((end, 0));
+    }
+    let end = row.chars.iter().rposition(|c| !is_blank(*c))?;
+    if end + WRAP_EDGE < row.chars.len() || !is_url_char(row.chars[end]) {
+        return None;
+    }
+    let start = next.chars.iter().position(|c| !is_blank(*c))?;
+    let run_end = next.chars[start..]
+        .iter()
+        .position(|c| !is_url_char(*c))
+        .map_or(next.chars.len(), |n| start + n);
+    let rest: String = next.chars[start..run_end].iter().collect();
+    (start < run_end && !rest.contains("://")).then_some((end, start))
+}
+
+fn is_blank(c: char) -> bool {
+    c == ' ' || c == '\0'
+}
+
+/// The run of URL characters in `chars` around `col`.
+fn url_run(chars: &[char], col: usize) -> Option<std::ops::Range<usize>> {
+    if col >= chars.len() || !is_url_char(chars[col]) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && is_url_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while end < chars.len() && is_url_char(chars[end]) {
+        end += 1;
+    }
+    Some(start..end)
+}
+
+/// The plain URL at `(row, col)` of `rows`, followed across the rows it
+/// wraps onto (see [`continuation`]), its spans indexing `rows`.
+fn find_wrapped_url(rows: &[TextRow], row: usize, col: usize) -> Option<Link> {
+    let mut parts = vec![(row, url_run(&rows.get(row)?.chars, col)?)];
+    // Back up over the rows it came from, then on over the rows it goes to.
+    loop {
+        let (r, run) = &parts[0];
+        let Some(prev) = r.checked_sub(1) else { break };
+        match continuation(rows, prev) {
+            Some((end, start)) if run.start == start => {
+                let run = url_run(&rows[prev].chars, end)?;
+                parts.insert(0, (prev, run));
+            }
+            _ => break,
+        }
+    }
+    while let Some((r, run)) = parts.last()
+        && let Some((end, start)) = continuation(rows, *r)
+        && run.end == end + 1
+    {
+        let next = url_run(&rows[r + 1].chars, start)?;
+        parts.push((r + 1, next));
+    }
+
+    let text: String = parts
+        .iter()
+        .flat_map(|(r, run)| rows[*r].chars[run.clone()].iter())
+        .collect();
+    // Trim trailing punctuation that is unlikely to be part of the URL.
+    let trimmed = text.trim_end_matches(['.', ',', ')', ']', '>']);
+    let pos = ["https://", "http://", "ftp://"]
+        .iter()
+        .find_map(|scheme| trimmed.find(scheme))?;
+    // URL characters are ASCII: byte offsets are columns.
+    let url = pos..trimmed.len();
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    for (r, run) in parts {
+        let len = run.len();
+        let from = url.start.max(offset);
+        let to = url.end.min(offset + len);
+        if from < to {
+            spans.push((r, run.start + from - offset..run.start + to - offset));
+        }
+        offset += len;
+    }
+    Some(Link {
+        url: trimmed[pos..].to_string(),
+        spans,
+    })
+}
+
 /// Find every plain-text URL on `chars`. Returns them in left-to-right order,
 /// non-overlapping. Uses the same scheme list and character class as
-/// [`find_url_at`].
+/// [`PtyPane::link_at`].
 fn scan_line(chars: &[char]) -> Vec<String> {
     let mut urls = Vec::new();
     let mut i = 0;
@@ -915,34 +1096,14 @@ fn scan_line(chars: &[char]) -> Vec<String> {
     urls
 }
 
-fn find_url_at(chars: &[char], col: usize) -> Option<String> {
-    find_url_span(chars, col).map(|(_, url)| url)
-}
-
-/// The URL [`find_url_at`] finds at `col`, and the columns it spans.
+#[cfg(test)]
 fn find_url_span(chars: &[char], col: usize) -> Option<(std::ops::Range<usize>, String)> {
-    if col >= chars.len() || !is_url_char(chars[col]) {
-        return None;
-    }
-    let mut start = col;
-    while start > 0 && is_url_char(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = col;
-    while end + 1 < chars.len() && is_url_char(chars[end + 1]) {
-        end += 1;
-    }
-    let candidate: String = chars[start..=end].iter().collect();
-    // Trim trailing punctuation that is unlikely to be part of the URL.
-    let candidate = candidate.trim_end_matches(['.', ',', ')', ']', '>']);
-    for scheme in &["https://", "http://", "ftp://"] {
-        if let Some(pos) = candidate.find(scheme) {
-            // URL characters are ASCII: byte offsets are columns.
-            let url = &candidate[pos..];
-            return Some((start + pos..start + pos + url.len(), url.to_string()));
-        }
-    }
-    None
+    let rows = [TextRow {
+        chars: chars.to_vec(),
+        soft_wrap: false,
+    }];
+    let mut link = find_wrapped_url(&rows, 0, col)?;
+    Some((link.spans.pop()?.1, link.url))
 }
 
 fn is_url_char(c: char) -> bool {
@@ -1078,5 +1239,99 @@ mod tests {
     fn scan_line_trims_trailing_punctuation_and_brackets() {
         let line = chars("(see https://example.com).");
         assert_eq!(scan_line(&line), vec!["https://example.com".to_string()]);
+    }
+
+    /// Rows of a `width`-column screen; a row ending in `\\` was wrapped by
+    /// the terminal (the backslash is not part of it).
+    fn screen(width: usize, lines: &[&str]) -> Vec<TextRow> {
+        lines
+            .iter()
+            .map(|line| {
+                let soft_wrap = line.ends_with('\\');
+                let mut chars = chars(line.trim_end_matches('\\'));
+                chars.resize(width, ' ');
+                TextRow { chars, soft_wrap }
+            })
+            .collect()
+    }
+
+    /// Claude Code breaks a URL too long for its line itself, a column short
+    /// of the edge, and indents the rest: a click on either row opens all of
+    /// it, and both rows' parts are underlined.
+    #[test]
+    fn a_url_the_program_broke_across_rows_opens_whole() {
+        let rows = screen(
+            30,
+            &[
+                "  Visit https://example.com/a",
+                "  /very/long?path=1 now.",
+                "  next paragraph",
+            ],
+        );
+        let url = "https://example.com/a/very/long?path=1";
+        let spans = vec![(0, 8..29), (1, 2..19)];
+        for (row, col) in [(0, 10), (0, 28), (1, 2), (1, 18)] {
+            assert_eq!(
+                find_wrapped_url(&rows, row, col),
+                Some(Link {
+                    url: url.to_string(),
+                    spans: spans.clone()
+                }),
+                "click at {row},{col}"
+            );
+        }
+        assert_eq!(find_wrapped_url(&rows, 1, 21), None, "the word after it");
+    }
+
+    /// A URL the terminal wrapped carries on at the next row's first column,
+    /// over as many rows as it takes.
+    #[test]
+    fn a_url_the_terminal_wrapped_opens_whole() {
+        let rows = screen(10, &["$ https://\\", "a.test/123\\", "4 done"]);
+        let found = find_wrapped_url(&rows, 1, 4).unwrap();
+        assert_eq!(found.url, "https://a.test/1234");
+        assert_eq!(found.spans, vec![(0, 2..10), (1, 0..10), (2, 0..1)]);
+    }
+
+    /// A URL that only happens to end near the edge does not take the next
+    /// row's text: not when that row starts a URL of its own, nor when the
+    /// row leaves room before the edge.
+    #[test]
+    fn a_url_ending_short_of_the_edge_stays_on_its_row() {
+        let rows = screen(30, &["see https://example.com/a", "  more words"]);
+        assert_eq!(
+            find_wrapped_url(&rows, 0, 6).map(|f| f.url).as_deref(),
+            Some("https://example.com/a")
+        );
+        let rows = screen(30, &["see https://example.com/abcdef", "https://b.test/x"]);
+        assert_eq!(
+            find_wrapped_url(&rows, 0, 6).map(|f| f.url).as_deref(),
+            Some("https://example.com/abcdef")
+        );
+        assert_eq!(
+            find_wrapped_url(&rows, 1, 3).map(|f| f.url).as_deref(),
+            Some("https://b.test/x")
+        );
+    }
+
+    /// The pane finds a URL the terminal wrapped, opens it from either row,
+    /// and the link picker lists it whole.
+    #[test]
+    fn a_pane_follows_a_wrapped_url() {
+        let script = "printf 'go https://example.com/abcdefghij/klmnop ok\\n'; exec cat";
+        let cmd = ["sh", "-c", script].map(String::from);
+        let pane = PtyPane::spawn(&cmd, Path::new("/"), 6, 20, &[]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pane.screen_text().contains("ok") && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let url = "https://example.com/abcdefghij/klmnop";
+        for (col, row) in [(5, 0), (3, 1), (19, 1)] {
+            let link = pane.link_at(col, row).expect("a link");
+            assert_eq!(link.url, url);
+            assert_eq!(link.spans, vec![(0, 3..20), (1, 0..20)]);
+        }
+        assert_eq!(pane.link_at(2, 2), None, "the word after it");
+        assert_eq!(pane.collect_urls(), vec![url.to_string()]);
     }
 }
