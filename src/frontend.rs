@@ -93,6 +93,7 @@ impl Runtime {
             }
         }
         app.tick_prompts();
+        happened |= app.tick_forwards();
         let now = Instant::now();
         happened |= app.tick_inbox(now);
         app.flush_pending_submits(now);
@@ -379,6 +380,13 @@ pub fn persist_review_comments(app: &App) {
 /// Open `url` in the desktop's browser.
 pub fn open_url(url: &str) {
     crate::open_url(url)
+}
+
+/// Open link `url` shown in the `from` pane of the active project (the
+/// agent tab on screen or the shell): a sign-in link from a plugin session
+/// gets its callback forwarded to that session first.
+pub fn open_link(app: &mut App, url: &str, from: Focus) {
+    app.open_link(url, from)
 }
 
 /// Whether `install-hooks` would change anything for an enabled harness.

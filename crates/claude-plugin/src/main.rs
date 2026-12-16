@@ -170,6 +170,8 @@ impl Plugin {
             | Request::Fetch { .. }
             | Request::OfferEnded { .. }
             | Request::Put { .. }
+            // Its sessions' ports are this machine's: callbacks need no help.
+            | Request::Forward { .. }
             // wrk's own hook records the PRs of local sessions.
             | Request::ListPrs
             // It lists no projects, so offers no actions on them.

@@ -368,7 +368,7 @@ fn send_with(resp: &TransferResponse, src: &Path, stall: Duration) -> Result<Str
         .to_string())
 }
 
-fn spawn(resp: &TransferResponse, stdin: Stdio, stdout: Stdio) -> Result<Child> {
+pub(crate) fn spawn(resp: &TransferResponse, stdin: Stdio, stdout: Stdio) -> Result<Child> {
     let (program, args) = resp
         .command
         .split_first()
@@ -406,7 +406,7 @@ fn supervise(child: &mut Child, moved: &AtomicU64, stall: Duration) -> Result<Ex
 }
 
 /// Follow `child`'s stderr, keeping its last non-empty line.
-fn last_stderr_line(child: &mut Child) -> Arc<Mutex<String>> {
+pub(crate) fn last_stderr_line(child: &mut Child) -> Arc<Mutex<String>> {
     let last = Arc::new(Mutex::new(String::new()));
     if let Some(stderr) = child.stderr.take() {
         let last = last.clone();
@@ -424,7 +424,7 @@ fn last_stderr_line(child: &mut Child) -> Arc<Mutex<String>> {
     last
 }
 
-fn failure(status: ExitStatus, stderr: &Mutex<String>) -> String {
+pub(crate) fn failure(status: ExitStatus, stderr: &Mutex<String>) -> String {
     // Give the stderr reader a moment to take the last line.
     std::thread::sleep(Duration::from_millis(50));
     let line = stderr.lock().unwrap_or_else(|e| e.into_inner()).clone();

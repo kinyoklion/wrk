@@ -36,6 +36,7 @@ use wrk_plugin::proto::{
 };
 pub use wrk_plugin::proto::{OfferOutcome, OfferedResult};
 
+use crate::auth;
 use crate::settings::PluginConfig;
 use crate::store::Project;
 use crate::transfer::{self, Outgoing};
@@ -136,6 +137,8 @@ pub enum Job {
     },
     /// Send local files into a session.
     Put(Outgoing),
+    /// Ask how to reach a sign-in callback's port in a session.
+    Forward(Box<auth::Forward>),
     /// List the pull requests the plugin's sessions opened.
     ListPrs,
     /// Fetch the form for plugin action `action`.
@@ -290,6 +293,12 @@ pub enum PluginEvent {
         plugin: String,
         send: Outgoing,
         results: Vec<Result<String>>,
+    },
+    /// The command that reaches `forward`'s port in its session.
+    Forward {
+        plugin: String,
+        forward: Box<auth::Forward>,
+        result: Result<TransferResponse>,
     },
     /// What [`Job::Probe`] found.
     Probed {
@@ -840,6 +849,29 @@ impl Worker {
                     results,
                 }
             }
+            Job::Forward(forward) => {
+                let result = self.connect(true).and_then(|conn| {
+                    if !conn.caps.forward {
+                        return Err(anyhow!("it can't forward sign-in callbacks"));
+                    }
+                    let request = Request::Forward {
+                        project: forward.project.clone(),
+                        session_id: forward.session_id.clone(),
+                        port: forward.callback.port,
+                    };
+                    let resp: TransferResponse =
+                        client::call(&conn.socket, &request, conn.timeout)?;
+                    if resp.is_declined() {
+                        return Err(anyhow!("it can't reach that session's port"));
+                    }
+                    Ok(resp)
+                });
+                PluginEvent::Forward {
+                    plugin,
+                    forward,
+                    result,
+                }
+            }
             Job::ListPrs => {
                 let result = self.connect(true).and_then(|conn| {
                     if !conn.caps.prs {
@@ -1364,6 +1396,11 @@ pub(crate) mod tests {
                     )),
                     ..Default::default()
                 }),
+                // A forwarded connection is answered with what it sent.
+                Request::Forward { .. } => proto::ok_reply(&TransferResponse {
+                    command: vec!["cat".into()],
+                    ..Default::default()
+                }),
                 Request::ListPrs => proto::ok_reply(&proto::PrsResponse {
                     prs: vec![proto::SessionPr {
                         project: "b1".into(),
@@ -1456,6 +1493,7 @@ pub(crate) mod tests {
             close_form: true,
             fetch: true,
             put: true,
+            forward: true,
             prs: true,
             actions: true,
         };

@@ -140,6 +140,24 @@ pub enum Request {
         name: String,
         size: u64,
     },
+    /// The command that connects to TCP port `port` on the loopback interface
+    /// of session `session_id`'s machine ([`TransferResponse`]): its stdin is
+    /// written to the port and what the port answers is read from its stdout,
+    /// as `ssh -W 127.0.0.1:<port> <host>` does. wrk asks for it when the
+    /// person opens a sign-in link from one of the plugin's panes whose
+    /// `redirect_uri` is a loopback address (an OAuth callback, such as an
+    /// MCP server's login): wrk listens on that port on this machine, and
+    /// runs the command once per connection the browser makes to it, so the
+    /// callback reaches the program waiting for it in the session. Only sent
+    /// with `forward`.
+    Forward {
+        project: ProjectPayload,
+        /// The session of the pane the link came from: an agent tab's, or
+        /// for the shell pane the session its shell was attached for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        port: u16,
+    },
     /// List the pull requests the plugin's sessions opened ([`PrsResponse`]),
     /// including those of sessions that have since closed. Only sent with the
     /// `prs` capability, on the same cadence as `list_projects`.
@@ -267,6 +285,9 @@ pub struct Capabilities {
     /// `put` is supported: wrk can send local files into a session (a file
     /// dropped or pasted into one of its panes, or picked with a key).
     pub put: bool,
+    /// `forward` is supported: a sign-in link opened from one of the plugin's
+    /// panes gets its loopback callback carried to the session's machine.
+    pub forward: bool,
     /// `list_prs` is supported: the plugin reports the pull requests its
     /// sessions opened, which wrk shows beside its own.
     pub prs: bool,
@@ -540,6 +561,10 @@ pub struct AttachResponse {
 /// one file's bytes. It runs locally with no terminal, its stdin (for a
 /// `put`) or stdout (for a `fetch`) carrying the file, and exits 0 once the
 /// whole file is through. Its stderr's last line is shown if it fails.
+///
+/// Also the reply to [`Request::Forward`]: the process that carries one
+/// connection, its stdin to the session's port and the port's answer to its
+/// stdout, exiting when the port closes the connection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TransferResponse {
@@ -1103,6 +1128,22 @@ mod tests {
             parse_reply(r#"{"ok":true,"name":"x","version":"1","capabilities":{"actions":true}}"#)
                 .unwrap();
         assert!(caps.capabilities.actions);
+    }
+
+    #[test]
+    fn forward_round_trips() {
+        let forward = Request::Forward {
+            project: project(),
+            session_id: Some("s1".into()),
+            port: 54545,
+        };
+        let json = serde_json::to_string(&forward).unwrap();
+        assert!(json.starts_with(r#"{"method":"forward","#), "{json}");
+        assert!(json.contains(r#""port":54545"#), "{json}");
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), forward);
+        let caps: HelloResponse =
+            parse_reply(r#"{"ok":true,"name":"x","capabilities":{"forward":true}}"#).unwrap();
+        assert!(caps.capabilities.forward);
     }
 
     #[test]

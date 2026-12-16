@@ -551,7 +551,10 @@ impl Workspace {
             && link_modifier(&e.modifiers)
             && let Some(url) = pane.url_at(col, row)
         {
-            wrk::frontend::open_url(&url);
+            match target.focus() {
+                Some(from) => wrk::frontend::open_link(&mut self.app, &url, from),
+                None => wrk::frontend::open_url(&url),
+            }
             return;
         }
         // A right-click (Ctrl+click on a Mac) is the context menu, unless the
