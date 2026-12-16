@@ -36,6 +36,8 @@ pub const LISTEN_FOR: Duration = Duration::from_secs(10 * 60);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most of a request's head read before it is passed on regardless.
 const HEAD_LIMIT: usize = 64 * 1024;
+/// How long [`port_answers`] waits for a connection.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 /// How often a listener looks for connections and for being done.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -204,6 +206,16 @@ impl Forwards {
                 return Ok(());
             }
         }
+        // Binding alone can't tell: std sets `SO_REUSEADDR`, which on macOS
+        // (BSD rules) lets a loopback bind shadow a server on the wildcard
+        // address, taking its local traffic. Anything answering there means
+        // the port is taken.
+        if port_answers(port) {
+            return Err(anyhow!(
+                "listening on port {port} for the sign-in callback: \
+                 something on this machine already listens there"
+            ));
+        }
         let v4 = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
             .with_context(|| format!("listening on port {port} for the sign-in callback"))?;
         // A browser may try `localhost` over IPv6 first; it falls back to
@@ -226,6 +238,16 @@ impl Forwards {
             .retain(|_, shared| shared.lock().unwrap_or_else(|e| e.into_inner()).alive);
         self.notes.try_iter().collect()
     }
+}
+
+/// Whether something on this machine accepts connections on loopback `port`.
+fn port_answers(port: u16) -> bool {
+    [
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+    ]
+    .iter()
+    .any(|addr| TcpStream::connect_timeout(addr, PROBE_TIMEOUT).is_ok())
 }
 
 fn listen(listeners: Vec<TcpListener>, shared: Arc<Mutex<Target>>, notes: Sender<Note>) {
@@ -547,6 +569,22 @@ mod tests {
         let mut forwards = Forwards::default();
         assert!(forwards.start(&forward(port), command(&["cat"])).is_err());
         drop(taken);
+        // A server on the wildcard address takes the port too: on macOS a
+        // loopback bind would succeed over it and shadow it.
+        for wildcard in ["0.0.0.0:0", "[::]:0"] {
+            let Ok(taken) = TcpListener::bind(wildcard) else {
+                continue; // no IPv6 here
+            };
+            let port = taken.local_addr().unwrap().port();
+            let err = forwards
+                .start(&forward(port), command(&["cat"]))
+                .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("already listens"),
+                "{wildcard}: {err:#}"
+            );
+            assert!(!forwards.listeners.contains_key(&port));
+        }
 
         let port = free_port();
         forwards
