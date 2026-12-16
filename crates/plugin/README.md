@@ -122,6 +122,7 @@ capabilities you advertise in `hello`.
 | `close_form` | with `close_listed`: closing one of your listed tabs first asks you for a confirmation (`close_form`), and sends `close` with `values` only if the user confirms | `close` goes straight out, with no `values` |
 | `fetch` | adds `wrk_sock` / `wrk_tab` to agent `attach`es (as `status` does) and `wrk_sock` to shell ones, takes the file offers you push there, sends `fetch` for each file the user accepts, and `offer_ended` when each offer is done | your sessions can't send files to wrk |
 | `put` | lets the user send local files into one of your panes' sessions (by dropping them on the pane, or `Alt+p`), with a `put` per file | files dropped on your panes are pasted as text |
+| `forward` | carries a sign-in link's loopback callback to the session it came from: when the user opens a link whose `redirect_uri` is `http://localhost:<port>/…` from one of your panes, wrk sends `forward` and listens on that port here | the browser's callback finds nothing listening on this machine |
 | `prs` | sends `list_prs` alongside `list_projects`, and shows the pull requests your sessions opened in the sidebar and its pull request list (`Alt+g`) | only PRs opened by local sessions are shown |
 | `actions` | offers the `actions` your listing attaches to your group, projects and sessions in their context menus, and runs them with `action_form` / `action` | any `actions` in your listing are ignored |
 
@@ -519,6 +520,43 @@ can read, and don't overwrite an earlier file of the same name.
 Both replies may carry `env`, merged over wrk's environment. An empty `command`,
 or an error reply, fails that one file with your message.
 
+### `forward` — sign-in callbacks (`forward` capability)
+
+A program signing in with OAuth from one of your sessions (Claude Code logging
+in to an MCP server, `gh auth login --web`, …) prints or opens a link whose
+`redirect_uri` is a loopback address such as
+`http://localhost:54545/callback`, and waits on that port in the session for
+the browser to come back with the code. The browser is on the user's machine,
+so the callback finds nothing. With `forward`, when the user opens such a link
+from one of your panes (a click, or the link picker), wrk asks you how to reach
+that port in the pane's session:
+
+```json
+{"method":"forward","project":{"name":"boxes/i-0abc","path":"/home/me","config":{"box":"i-0abc"}},"session_id":"p1/fix","port":54545}
+```
+```json
+{"ok":true,"command":["ssh","-W","127.0.0.1:54545","box-17"]}
+```
+
+Reply with a **local** command whose stdin goes to that port on the session's
+loopback interface and whose stdout is what the port answers, exiting once the
+port closes the connection: `ssh -W 127.0.0.1:<port> <host>` is exactly that.
+wrk then listens on the same port on this machine, opens the link, and runs
+your command once per connection the browser makes, piping the connection
+through it. It stops listening once the callback's path has been answered, or
+after 10 minutes. `session_id` is as on `put`; the reply may carry `env`. An
+empty `command` or an error reply is shown to the user, and the link opens
+anyway. If the port is already taken on this machine, wrk says so and opens
+the link anyway.
+
+A session can also ask wrk to open a link (and forward its callback the same
+way) by pushing `{"cmd":"browse","tab":"<wrk_tab>","url":"https://…"}` to
+`wrk_sock` (which `status` or `fetch` gives you), as status lines are pushed;
+`wrk browse <url>` sends that line from
+a local pane, so `BROWSER="$WRK_BIN browse"` makes programs that honor
+`BROWSER` open their links through wrk. Only `http` and `https` links are
+opened.
+
 ### `list_prs` — pull requests your sessions opened (`prs` capability)
 
 wrk records the pull requests its own sessions open (a Claude hook watches
@@ -571,6 +609,7 @@ so keep it current. Values wrk doesn't know read as `unknown`. A failed
 | accepts files one of your sessions offered (with `fetch`) | a `fetch` per file, one at a time, then `offer_ended` with `received` |
 | declines an offer, lets it expire, or wrk refuses it (with `fetch`) | `offer_ended` with `declined`, `expired` or `refused` |
 | drops files on one of your panes and answers `y`, or picks them with `Alt+p` (with `put`) | a `put` per file, one at a time |
+| opens a sign-in link with a loopback `redirect_uri` from one of your panes (with `forward`) | one `forward`, then your command once per connection the browser makes to that port |
 
 Before every request except `close` and `offer_ended`, wrk probes the socket. If nothing is
 listening and `command` is set, it **launches** the daemon:
@@ -625,7 +664,7 @@ use anyhow::{Context, Result, anyhow};
 use wrk_plugin::client::SOCKET_ENV;
 use wrk_plugin::proto::{
     self, AttachKind, AttachRequest, AttachResponse, Capabilities, HelloResponse, ListResponse,
-    PluginSession, ProjectPayload, Request, SessionState,
+    PluginSession, ProjectPayload, Request, SessionState, TransferResponse,
 };
 
 fn main() -> Result<()> {
@@ -668,6 +707,7 @@ fn handle(request: Request) -> Result<String> {
             capabilities: Capabilities {
                 list: true,
                 shell: true,
+                forward: true,
                 ..Default::default()
             },
         }),
@@ -675,6 +715,16 @@ fn handle(request: Request) -> Result<String> {
             sessions: list(&project)?,
         }),
         Request::Attach(request) => proto::ok_reply(&attach(request)?),
+        // A sign-in callback: ssh carries the browser's connection to the port.
+        Request::Forward { project, port, .. } => proto::ok_reply(&TransferResponse {
+            command: vec![
+                "ssh".into(),
+                "-W".into(),
+                format!("127.0.0.1:{port}"),
+                project_host(&project)?.to_string(),
+            ],
+            ..Default::default()
+        }),
         // Not advertised, so wrk never sends these, but answer anyway.
         Request::Close { .. } => proto::ok_reply(&serde_json::json!({})),
         Request::ListProjects

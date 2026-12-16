@@ -7,6 +7,7 @@
 //! [`frontend`] and draws it with GPUI.
 
 pub mod api;
+pub mod auth;
 pub mod desktop;
 pub mod frontend;
 pub mod inbox;
@@ -136,6 +137,11 @@ enum Command {
         #[arg(long)]
         error: bool,
     },
+    /// Open a link in the browser of the machine wrk runs on (from inside one
+    /// of its panes; usable as `BROWSER`). A sign-in link whose callback is a
+    /// loopback port, opened from a plugin's session, gets that callback
+    /// carried to the session. Fails outside a wrk session.
+    Browse { url: String },
     /// Drive the running wrk from a widget or script: list sessions, type into
     /// one, show one, post notifications, show/hide widgets. Runs inside wrk
     /// (needs `WRK_SOCK`). See docs/widgets.md.
@@ -196,6 +202,7 @@ pub fn run_cli_with(interactive: impl FnOnce() -> Result<()>) -> Result<()> {
             decline,
         }) => cmd_confirm(title, lines, accept, decline),
         Some(Command::Notify { message, error }) => cmd_notify(message, error),
+        Some(Command::Browse { url }) => cmd_browse(url),
         Some(Command::Api { action }) => api::cmd_api(action),
         Some(Command::Inbox { action }) => inbox::cli::cmd_inbox(action),
         None => interactive(),
@@ -278,6 +285,31 @@ fn cmd_notify(message: String, error: bool) -> Result<()> {
         let _ = ipc::send(Path::new(&sock), &req);
     }
     Ok(())
+}
+
+/// `wrk browse`: ask the running instance to open `url`. Outside a wrk
+/// session it fails rather than opening the link itself, so a `BROWSER` that
+/// names it can't loop through `xdg-open`.
+fn cmd_browse(url: String) -> Result<()> {
+    if !is_web_link(&url) {
+        anyhow::bail!("only http and https links can be opened: {url}");
+    }
+    let sock = std::env::var_os("WRK_SOCK")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("not inside a wrk session (WRK_SOCK is unset)"))?;
+    let var = |name: &str| std::env::var(name).ok().filter(|s| !s.is_empty());
+    let req = ipc::Request::Browse(ipc::BrowseRequest {
+        tab: var("WRK_TAB"),
+        project: var("WRK_PROJECT"),
+        url,
+    });
+    ipc::send(Path::new(&sock), &req).context("reaching wrk")
+}
+
+/// Whether `url` is an `http` or `https` link.
+pub(crate) fn is_web_link(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 /// Locate the `wrk-md` viewer binary: prefer a sibling next to the current
@@ -1063,6 +1095,8 @@ pub struct App {
     pub plugin_controls: HashMap<String, plugin::Control>,
     /// What sessions need from the user (the `Alt+i` list).
     pub inbox: inbox::Inbox,
+    /// Sign-in callbacks being carried to plugin sessions.
+    pub forwards: auth::Forwards,
 }
 
 impl App {
@@ -1145,6 +1179,7 @@ impl App {
             received,
             plugin_controls: HashMap::new(),
             inbox,
+            forwards: auth::Forwards::default(),
         };
         app.plugin_names = app.settings.plugin_names();
         app.refresh_sidebar();
@@ -2262,6 +2297,9 @@ impl App {
                 self.finish_receive(from, offer, files);
             }
             plugin::PluginEvent::Sent { send, results, .. } => self.finish_send(send, results),
+            plugin::PluginEvent::Forward {
+                forward, result, ..
+            } => self.finish_forward(*forward, result),
             plugin::PluginEvent::Probed { plugin, status } => self.finish_probe(&plugin, status),
             plugin::PluginEvent::Controlled {
                 plugin,
@@ -2560,6 +2598,7 @@ impl App {
             ipc::Request::Status(update) => self.handle_status_update(update),
             ipc::Request::Pr(report) => self.handle_pr_report(report),
             ipc::Request::Offer(offer) => self.handle_offer(offer),
+            ipc::Request::Browse(browse) => self.handle_browse(browse),
             ipc::Request::Review(review) => self.handle_review_request(review),
             ipc::Request::Confirm(confirm) => {
                 let source = confirm
@@ -3343,6 +3382,13 @@ fn copy_to_clipboard(text: &str) {
 /// Open `url` in the desktop's browser (`open` on macOS, else `xdg-open`),
 /// as the link picker does.
 fn open_url(url: &str) {
+    #[cfg(test)]
+    {
+        OPENED.with(|opened| opened.borrow_mut().push(url.to_string()));
+        if true {
+            return;
+        }
+    }
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -3354,6 +3400,18 @@ fn open_url(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The links [`open_url`] was asked to open, which tests never do.
+    static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The links opened on this thread since the last call (tests only).
+#[cfg(test)]
+fn take_opened() -> Vec<String> {
+    OPENED.with(|opened| std::mem::take(&mut *opened.borrow_mut()))
 }
 
 /// The OSC 52 sequence that puts `text` on the clipboard, or on the primary
@@ -4818,7 +4876,8 @@ fn handle_modal_key(app: &mut App, key: KeyEvent, body: Rect) -> Result<()> {
             }
             Some(ModalState::UrlPicker(m)) => {
                 if let Some(url) = m.confirmed_url {
-                    open_url(&url);
+                    let from = app.focus;
+                    app.open_link(&url, from);
                 }
             }
             _ => {}
@@ -5524,7 +5583,7 @@ fn scroll_at(app: &mut App, layout: &LayoutRects, x: u16, y: u16, delta: i32) {
     }
 }
 
-fn try_open_url(app: &App, layout: &LayoutRects, pos_x: u16, pos_y: u16) -> bool {
+fn try_open_url(app: &mut App, layout: &LayoutRects, pos_x: u16, pos_y: u16) -> bool {
     let Some(session) = app.active_session() else {
         return false;
     };
@@ -5566,7 +5625,12 @@ fn try_open_url(app: &App, layout: &LayoutRects, pos_x: u16, pos_y: u16) -> bool
     let col = (pos_x - inner.x) as usize;
     let row = (pos_y - inner.y) as usize;
     if let Some(url) = pane.url_at(col, row) {
-        open_url(&url);
+        let from = if is_claude_pane {
+            Focus::Claude
+        } else {
+            Focus::Shell
+        };
+        app.open_link(&url, from);
         return true;
     }
     false

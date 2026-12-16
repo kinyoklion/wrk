@@ -47,6 +47,11 @@ pub enum Request {
     Confirm(ConfirmRequest),
     /// Show a message in the status bar (`wrk notify`).
     Notify(NotifyRequest),
+    /// Open a link in the person's browser (`wrk browse`, or pushed by a
+    /// plugin for one of its sessions): a sign-in link whose callback is a
+    /// loopback port gets it forwarded to the session, as when the person
+    /// opens the link from the pane.
+    Browse(BrowseRequest),
     /// Files a plugin's session offers to send (pushed by the plugin; see
     /// `wrk_plugin::proto::Offer`): wrk asks the user, then fetches them.
     Offer(wrk_plugin::proto::Offer),
@@ -154,6 +159,19 @@ pub struct NotifyRequest {
     /// Show it as an error rather than as information.
     #[serde(default)]
     pub error: bool,
+}
+
+/// A link a session wants opened in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseRequest {
+    /// The agent tab it comes from (`WRK_TAB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    /// Without `tab`, the project whose shell it comes from (`WRK_PROJECT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The link: `http` or `https` only.
+    pub url: String,
 }
 
 /// One request off the socket, with the connection it came on (kept open for

@@ -320,6 +320,7 @@ wrk-md --print --width 80 F # force a wrap width for --print (else terminal widt
 | `wrk view <file>` | open a markdown file — as a tab in the running wrk (from inside a pane), else in the `wrk-md` pager |
 | `wrk confirm <question> [line…] [--accept L] [--decline L]` | ask the user a yes/no question in the running wrk (from inside a pane); exits 0 yes, 1 no, 2 no wrk to ask |
 | `wrk notify <message> [--error]` | show a message in the running wrk's status bar (from inside a pane) |
+| `wrk browse <url>` | open a link in the browser of the machine wrk runs on (from inside a pane; usable as `BROWSER`), forwarding a sign-in callback as below |
 | `wrk install-hooks` | install wrk's status hooks + skills for each enabled harness (Claude → `~/.claude`; Kimi → `~/.kimi-code`) |
 | `wrk uninstall-hooks` | remove them from every harness |
 | `wrk api …` | drive the running wrk from a widget or script: `sessions`, `send`, `focus`, `banner`, `dismiss`, `show`, `hide`, `create` (a plugin's creation form, filled in by the caller), `inbox`, `inbox-dismiss`, `inbox-reply` (see [docs/widgets.md](docs/widgets.md)) |
@@ -349,6 +350,20 @@ closes its connection) withdraws its prompt. `wrk notify <message>` reports
 back in the status bar. Plugins speak the same socket protocol directly: a
 `{"cmd":"confirm","title":…,"lines":[…]}` line on `WRK_SOCK`, answered with
 `{"accepted":true|false}` on the same connection.
+
+### Signing in from a remote session
+
+Signing in with OAuth from a session (Claude Code logging in to an MCP server,
+`gh auth login --web`, …) opens a link whose callback is a port on the
+session's own `localhost`, where the program waits for the browser to come
+back. For a local session that just works. For a session a plugin runs on
+another machine, open the link from its pane (a click, or the link picker):
+if the plugin supports `forward`, wrk listens on that port on this machine,
+carries the browser's callback to the session through the plugin's transport
+(`ssh -W`, say), and only then opens the link. The status bar says when the
+callback has gone through. A link a session opens itself with
+`wrk browse <url>` (or the `browse` line a plugin pushes for one) is handled
+the same way. See the plugin author's guide, `crates/plugin/README.md`.
 
 ## Keybindings (in the TUI)
 
