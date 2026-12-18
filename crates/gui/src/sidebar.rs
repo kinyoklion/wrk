@@ -320,7 +320,15 @@ impl Workspace {
                     .child(status_dot(status, theme))
                     .child(
                         div()
-                            .flex_1()
+                            // With a plugin's note the name keeps its width
+                            // and the note takes what's left, so it's cut first.
+                            .map(|d| {
+                                if row.listed_note.is_some() {
+                                    d.flex_initial()
+                                } else {
+                                    d.flex_1()
+                                }
+                            })
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -342,6 +350,20 @@ impl Workspace {
                         r.child(
                             div()
                                 .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .text_color(theme.text_faint)
+                                .child(note),
+                        )
+                    })
+                    .when_some(row.listed_note.clone(), |r, note| {
+                        // A listing plugin's note for the project, dimmed.
+                        r.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(11.5))
                                 .text_color(theme.text_faint)
                                 .child(note),

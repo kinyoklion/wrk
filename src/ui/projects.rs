@@ -128,6 +128,9 @@ pub struct SidebarRow {
     pub label: String,
     /// Shown dimmed after the label: a group's note, a listed project's state.
     pub note: Option<String>,
+    /// A listed project's note from its plugin, dimmed after `note` and cut
+    /// short first.
+    pub listed_note: Option<String>,
     /// A group heading rather than a project or session.
     pub heading: bool,
     /// The project has a live session in memory.
@@ -503,14 +506,23 @@ impl ProjectSidebar {
                 .unwrap_or_default();
             let name = truncate_to_width(&row.label, width.saturating_sub(marker.width()));
             let room = width.saturating_sub(cell_width(&name) + marker.width());
-            return Line::from(vec![
+            let note = truncate_to_width(&note, room);
+            // The plugin's note gets what the name and the state leave.
+            let listed_room = room.saturating_sub(cell_width(&note));
+            let mut spans = vec![
                 Span::styled(name, style),
-                Span::styled(
-                    truncate_to_width(&note, room),
+                Span::styled(note, Style::default().fg(theme.hint)),
+            ];
+            if let Some(listed) = &row.listed_note
+                && listed_room > 1
+            {
+                spans.push(Span::styled(
+                    truncate_to_width(&format!(" {listed}"), listed_room),
                     Style::default().fg(theme.hint),
-                ),
-                marker,
-            ]);
+                ));
+            }
+            spans.push(marker);
+            return Line::from(spans);
         };
 
         let (glyph, color) = match session.kind {
@@ -604,6 +616,7 @@ where
                 project_name: String::new(),
                 label: label.clone(),
                 note: group.note.clone(),
+                listed_note: None,
                 heading: true,
                 loaded: false,
                 session: None,
@@ -649,11 +662,13 @@ where
             continue;
         };
         let note = project.remote.as_ref().and_then(|r| r.state.clone());
+        let listed_note = project.remote.as_ref().and_then(|r| r.note.clone());
         let row = |session: Option<(usize, SessionInfo)>, matched: bool| SidebarRow {
             group: group.id.clone(),
             project_name: project.name.clone(),
             label: label.to_string(),
             note: note.clone(),
+            listed_note: listed_note.clone(),
             heading: false,
             loaded: view.loaded,
             session,
@@ -714,6 +729,7 @@ mod tests {
                 id: id.into(),
                 label: label.into(),
                 state: state.map(str::to_string),
+                note: None,
                 sessions: vec![],
                 actions: vec![],
             }),
@@ -1116,6 +1132,39 @@ mod tests {
             loaded: false,
             sessions: vec![noted("main", "$12", false)],
         });
+        assert!(keys(&sb).is_empty());
+    }
+
+    #[test]
+    fn project_notes_follow_the_name_and_state_and_are_cut_first() {
+        let noted = |id: &str, label: &str, state: Option<&str>, note: &str| {
+            let mut p = remote("boxes", id, label, state);
+            p.remote.as_mut().unwrap().note = Some(note.into());
+            p
+        };
+        let boxes = [
+            noted("i-1", "dev-box", None, "Dec $646"),
+            noted("i-2", "scratch", Some("stopped"), "$923 (Dec $646)"),
+            noted("i-3", "a long machine name", Some("stopped"), "$9"),
+            remote("boxes", "i-4", "plain", None),
+        ];
+        let groups = vec![SidebarGroup {
+            id: "boxes".into(),
+            label: None,
+            note: None,
+            projects: boxes.iter().collect(),
+        }];
+        let mut sb = ProjectSidebar::default();
+        sb.rebuild(&groups, |_| ProjectView::default());
+        let lines = rendered(&mut sb, Rect::new(0, 0, 26, 7));
+        assert_eq!(lines[1], "│dev-box Dec $646        │");
+        // The state keeps priority over the note, which gets what's left.
+        assert_eq!(lines[2], "│scratch stopped $923 (D…│");
+        assert_eq!(lines[3], "│a long machine name sto…│");
+        assert_eq!(lines[4], "│plain                   │");
+        // The filter doesn't match notes.
+        let mut sb = filtered("646");
+        sb.rebuild(&groups, |_| ProjectView::default());
         assert!(keys(&sb).is_empty());
     }
 

@@ -273,7 +273,7 @@ every 20 s, after a `create`, and when the person presses `r`.
 {"method":"list_projects"}
 ```
 ```json
-{"ok":true,"group":"boxes","note":"today $8, Dec $140","projects":[{"id":"i-0abc","name":"dev-box","state":"stopped","config":{"box":"i-0abc"},"sessions":[{"id":"p1/main","name":"web-main","status":"busy","note":"$12"},{"id":"p1/fix","name":"web-fix"}]}]}
+{"ok":true,"group":"boxes","note":"today $8, Dec $140","projects":[{"id":"i-0abc","name":"dev-box","state":"stopped","note":"$923 (Dec $646)","config":{"box":"i-0abc"},"sessions":[{"id":"p1/main","name":"web-main","status":"busy","note":"$12"},{"id":"p1/fix","name":"web-fix"}]}]}
 ```
 
 | field | meaning |
@@ -289,6 +289,7 @@ Each project:
 | `id` | Stable across listings; wrk keys the project (and its live panes) by it. |
 | `name` | Shown in the sidebar. |
 | `state` | Optional, a word or two shown dimmed beside the name (`stopped`). Leave it out for the ordinary state. |
+| `note` | Optional, a few words shown dimmed after the name and the `state` (`Dec $646`, `$923 (Dec $646)`). The name and the state keep priority, so a narrow sidebar cuts the note first. |
 | `config` | Sent back as `project.config` on every request about this project, so you can tell what it is. |
 | `sessions` | Its tabs, in order. `status` (`busy` / `waiting` / `idle`) is shown on tabs without a live pane. `note` (optional, a few words such as `$12`) is shown dimmed after the tab's name, live pane or not; the name keeps priority, so a narrow sidebar cuts the note first. |
 
@@ -309,7 +310,7 @@ the `session_id` of the tab on screen, and wrk asks again when the person
 shows a different one, so you can return that session's own shell.
 
 **Notes are free-form and optional.** Send them on every listing: each one
-replaces the last, and a session or group listed without a `note` shows none.
+replaces the last, and a group, project or session listed without a `note` shows none.
 They're one line (whitespace runs collapse to a space), the `/` filter doesn't
 match them, and no capability gates them — a wrk too old to know the field
 ignores it.
