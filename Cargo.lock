@@ -7757,7 +7757,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wrk"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7784,7 +7784,7 @@ dependencies = [
 
 [[package]]
 name = "wrk-claude-plugin"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -7795,7 +7795,7 @@ dependencies = [
 
 [[package]]
 name = "wrk-gui"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "cocoa 0.26.0",
@@ -7819,7 +7819,7 @@ dependencies = [
 
 [[package]]
 name = "wrk-markdown"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "carcimaid",
  "image",
@@ -7833,7 +7833,7 @@ dependencies = [
 
 [[package]]
 name = "wrk-md"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -7844,7 +7844,7 @@ dependencies = [
 
 [[package]]
 name = "wrk-plugin"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "serde",
