@@ -116,6 +116,8 @@ pub struct RemoteMeta {
     pub label: String,
     /// A dimmed word beside the label ("stopped").
     pub state: Option<String>,
+    /// The listing's note for the project, dimmed after the state ("Dec $646").
+    pub note: Option<String>,
     /// The sessions as last listed, for the status of tabs without a live pane.
     pub sessions: Vec<wrk_plugin::proto::PluginSession>,
     /// The plugin actions its context menu offers (see `remote::Remote`).

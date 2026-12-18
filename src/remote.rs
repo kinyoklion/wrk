@@ -412,6 +412,7 @@ pub fn synthesize(
                 listed.name.clone()
             },
             state: listed.state.clone().filter(|s| !s.is_empty()),
+            note: clean_note(listed.note.as_deref()),
             sessions: listed.sessions.clone(),
             actions: listed.actions.clone(),
         }),
@@ -503,6 +504,7 @@ mod tests {
             id: "i-1".into(),
             name: "dev-box".into(),
             state: Some("running".into()),
+            note: None,
             config: BTreeMap::from([("box".to_string(), "i-1".to_string())]),
             sessions,
             actions: Vec::new(),
@@ -665,10 +667,10 @@ mod tests {
         let noted = |group: Option<&str>, main: Option<&str>| {
             let mut main_session = session("p1/main", "web-main", None);
             main_session.note = main.map(str::to_string);
-            let mut l = listing(vec![sdk_research(vec![
-                main_session,
-                session("p1/fix", "web-fix", None),
-            ])]);
+            let mut project = sdk_research(vec![main_session, session("p1/fix", "web-fix", None)]);
+            // The project's note rides along with the session's.
+            project.note = main.map(|n| format!("Dec {n}"));
+            let mut l = listing(vec![project]);
             if let Ok(Some(l)) = &mut l {
                 l.projects.note = group.map(str::to_string);
             }
@@ -685,7 +687,12 @@ mod tests {
             Some("today $8, Dec $140"),
             "one line"
         );
+        let project_note = |remote: &Remote| {
+            let p = remote.find("boxes/i-1").unwrap();
+            p.remote.as_ref().unwrap().note.clone()
+        };
         assert_eq!(note(&remote, "p1/main").as_deref(), Some("$12"));
+        assert_eq!(project_note(&remote).as_deref(), Some("Dec $12"));
         assert_eq!(note(&remote, "p1/fix"), None);
         assert_eq!(note(&remote, "p1/gone"), None);
 
@@ -695,10 +702,12 @@ mod tests {
             Some("today $8, Dec $140")
         );
         assert_eq!(note(&remote, "p1/main").as_deref(), Some("$12"));
+        assert_eq!(project_note(&remote).as_deref(), Some("Dec $12"));
 
         remote.apply("boxes", noted(Some("  "), None), home);
         assert_eq!(remote.group("boxes").unwrap().note, None, "blank is none");
         assert_eq!(note(&remote, "p1/main"), None);
+        assert_eq!(project_note(&remote), None, "listed without one");
     }
 
     #[test]

@@ -393,6 +393,10 @@ pub struct RemoteProject {
     /// nothing for the ordinary state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// A few words shown dimmed after the name and `state` in the sidebar
+    /// (what the machine has cost, say); cut short first on a narrow sidebar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Sent back as [`ProjectPayload::config`] on every request about this
     /// project, so the plugin can tell what it is (a box id, say).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
