@@ -163,6 +163,8 @@ impl Workspace {
             app
         });
         let runtime = Runtime::start(&mut app);
+        // `resize_panes` sizes the shown widget from where it was painted.
+        app.widgets.sized_by_frontend = true;
         if let Some(e) = &runtime.socket_error {
             app.error = Some(format!(
                 "IPC socket unavailable ({e}): `wrk view` and hook status won't reach this window"

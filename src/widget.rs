@@ -41,6 +41,11 @@ pub struct WidgetInstance {
 pub struct Widgets {
     pub instances: Vec<WidgetInstance>,
     pub shown: Option<WidgetKey>,
+    /// The frontend sizes the shown widget's pty itself (the GUI, from where
+    /// it painted it), so `tick_widgets` leaves the size alone. Two sizes a
+    /// tick would resize the pty back and forth, and the widget would redraw
+    /// on every one.
+    pub sized_by_frontend: bool,
 }
 
 impl Widgets {
@@ -291,13 +296,14 @@ impl App {
     pub(crate) fn tick_widgets(&mut self, body: Rect) {
         let inner = overlay_inner(body);
         let shown = self.widgets.shown.clone();
+        let resize = !self.widgets.sized_by_frontend;
         let mut errors = Vec::new();
         self.widgets.instances.retain_mut(|w| {
             if w.exited.is_some() {
                 return true;
             }
             let on_screen = shown.as_ref() == Some(&w.key);
-            if on_screen {
+            if on_screen && resize {
                 let _ = w.pane.resize(inner.height.max(1), inner.width.max(1));
             }
             let Some(status) = w.pane.exit_status() else {
@@ -626,5 +632,26 @@ mod tests {
             Some(&"prs".to_string())
         );
         assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn tick_widgets_sizes_the_shown_widget_unless_the_frontend_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = open_app(dir.path());
+        with_widget(&mut app, "w", global("sleep 30"));
+        app.show_widget("w", BODY).unwrap();
+        let inner = overlay_inner(BODY);
+        let ours = (inner.height, inner.width);
+
+        // The terminal UI: tick_widgets keeps it at the overlay's size.
+        app.widgets.shown_mut().unwrap().pane.resize(7, 33).unwrap();
+        app.tick_widgets(BODY);
+        assert_eq!(app.widgets.shown().unwrap().pane.size(), ours);
+
+        // The GUI sizes it from where it painted it: tick_widgets leaves that.
+        app.widgets.sized_by_frontend = true;
+        app.widgets.shown_mut().unwrap().pane.resize(7, 33).unwrap();
+        app.tick_widgets(BODY);
+        assert_eq!(app.widgets.shown().unwrap().pane.size(), (7, 33));
     }
 }
